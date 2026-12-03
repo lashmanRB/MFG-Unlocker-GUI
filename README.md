@@ -27,6 +27,8 @@ from the mod's releases and checks the published SHA-256 before copying anything
 - Undoes an install completely: removes the DLL, gives the game's own Bink DLL its name back, and
   restores the mod build that was replaced.
 - Checks the mod's releases on startup, downloads a new build, and moves every installed game to it.
+  An **Update all** button in the top bar does the same on demand for every game the app has already
+  modded, with the count and the target build in its tooltip.
 - Updates itself the same way: the app asks GitHub for its own newest release on startup and on
   **Refresh**, downloads the exe, swaps it in place and restarts. One prompt, no installer, no trip
   to the releases page.

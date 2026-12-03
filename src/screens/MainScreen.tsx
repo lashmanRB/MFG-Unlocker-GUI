@@ -47,6 +47,7 @@ export default function MainScreen() {
   const [settingsEpoch, setSettingsEpoch] = useState(0);
   const [pending, setPending] = useState<PendingIntent | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [updatingAll, setUpdatingAll] = useState(false);
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
   const autoUpdateStarted = useRef(false);
   const autoUpdateBusy = useRef(false);
@@ -166,6 +167,22 @@ export default function MainScreen() {
     }
     void scanAndCheckReleases();
   };
+
+  // every modded game whose kept build is not the newest one
+  const outdated = useMemo(
+    () =>
+      release === null
+        ? []
+        : games.filter((game) => game.install !== null && game.install.version !== release.tag),
+    [games, release],
+  );
+
+  const runUpdateAll = useCallback(async () => {
+    if (updatingAll || autoUpdateBusy.current) return;
+    setUpdatingAll(true);
+    await runAutoUpdate(false);
+    setUpdatingAll(false);
+  }, [runAutoUpdate, updatingAll]);
 
   const selectGame = (id: string) => {
     if (id === selectedId) {
@@ -293,9 +310,12 @@ export default function MainScreen() {
         releaseFailed={releaseFailed}
         refreshing={refreshing || scanning}
         adding={adding}
+        updatableCount={outdated.length}
+        updatingAll={updatingAll}
         zoom={zoom}
         onRefresh={runRescan}
         onAddGame={addFolder}
+        onUpdateAll={runUpdateAll}
       />
       <div className="flex min-h-0 flex-1">
         <LeftRail

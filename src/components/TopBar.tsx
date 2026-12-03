@@ -1,4 +1,4 @@
-import { Plus, RefreshCw } from "lucide-react";
+import { Download, Plus, RefreshCw } from "lucide-react";
 import { AppMark } from "./AppMark";
 import { Button } from "./Button";
 import { ZoomControl } from "./ZoomControl";
@@ -10,9 +10,12 @@ interface TopBarProps {
   releaseFailed: boolean;
   refreshing: boolean;
   adding: boolean;
+  updatableCount: number;
+  updatingAll: boolean;
   zoom: ZoomControls;
   onRefresh: () => void;
   onAddGame: () => void;
+  onUpdateAll: () => void;
 }
 
 export function TopBar({
@@ -20,9 +23,12 @@ export function TopBar({
   releaseFailed,
   refreshing,
   adding,
+  updatableCount,
+  updatingAll,
   zoom,
   onRefresh,
   onAddGame,
+  onUpdateAll,
 }: TopBarProps) {
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-3">
@@ -46,6 +52,19 @@ export function TopBar({
 
       <div className="ml-auto flex items-center gap-2">
         <ZoomControl zoom={zoom} />
+        {updatableCount > 0 && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={onUpdateAll}
+            loading={updatingAll}
+            disabled={refreshing}
+            icon={<Download size={12} />}
+            title={`Update ${updatableCount === 1 ? "one modded game" : `${updatableCount} modded games`} to ${release?.tag ?? "the newest build"}`}
+          >
+            Update all ({updatableCount})
+          </Button>
+        )}
         <Button size="sm" onClick={onRefresh} loading={refreshing} icon={<RefreshCw size={12} />}>
           Refresh
         </Button>
