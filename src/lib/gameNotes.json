@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-22",
+  "updated": "2026-12-03",
   "issuesUrl": "https://github.com/dashdogy/MFG-Unlocker/issues?q=is%3Aissue+label%3Acompatibility",
   "games": {
     "3768760": {
@@ -61,12 +61,28 @@
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/116#issuecomment-6394077886"
         },
         {
-          "text": "The doc lists Endfield under the OptiScaler route and says it needs the project's own OptiScaler build.",
+          "text": "The doc lists Endfield under the OptiScaler route and says it needs OptiScaler; since v1.7.3 a current nightly works, the author's build is optional.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/blob/main/docs/compatibility.md"
         },
         {
           "text": "On V1.7.1 the Backspace menu never appears in the Vulkan build (RTX 3050 Laptop, WINHTTP.dll beside the exe); the v1.7.2 fix claim credits hooking Vulkan renderers that live in a DLL but no reporter has confirmed it, and the table still routes the game through the OptiScaler build.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/176"
+        },
+        {
+          "text": "v1.7.3: switching XeMFG standalone on no longer holds the game's own frame generation off, and the menu explains why XeMFG cannot run there; unconfirmed.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
+        },
+        {
+          "text": "On v1.7.3 a player confirms XeMFG at 6x through the OptiScaler plugin working here; the report does not name which OptiScaler build.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/issues/220#issuecomment-7371857620"
+        },
+        {
+          "text": "A separate v1.7.3 report has standalone XeMFG still dead on an RTX 3050 Laptop under Vulkan: route pending, no active wrapper call, gpuSelectionFailure 200. That is the standalone route, not the plugin one.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/issues/220#issuecomment-7370951031"
+        },
+        {
+          "text": "With the DLSSG plugin output on the same setup the player counted 60 base frames against 120 expected, so that route still failed to raise frames.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/issues/220#issuecomment-7371630863"
         }
       ]
     },
@@ -291,7 +307,7 @@
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/40"
         },
         {
-          "text": "Also listed as running through OptiScaler, which needs the project's own OptiScaler build for this game.",
+          "text": "Also listed as running through OptiScaler; since v1.7.3 a current nightly works, the author's build is optional.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/blob/main/docs/compatibility.md"
         }
       ]
@@ -503,6 +519,10 @@
         {
           "text": "The pre-game launcher shows DLSS frame generation thanks to the GPU name override while in game only FSR frame generation appears; the original report is on v1.7.1 with the game's Streamline host 2.2.1.0 and no other mods.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/186"
+        },
+        {
+          "text": "v1.7.3 gives RTX 30 and 20 games without usable DLSS Frame Generation files NVIDIA's own frame generation over the air and names this game; players have not confirmed it yet.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },
@@ -531,6 +551,10 @@
         {
           "text": "A second player notes RTX 20 and RTX 30 cards need the GPU name spoofed before the game offers DLSS frame generation at all, and the release itself admits that variant of XeMFG behind DLSS Frame Generation is new and untested.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/203#issuecomment-7119456427"
+        },
+        {
+          "text": "The v1.7.3 count fix names Where Winds Meet, MechWarrior 5 Clans and Wuthering Waves, not this game; whether it applies here is unknown until players report.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },
@@ -565,6 +589,10 @@
         {
           "text": "The same player prefers XeMFG for image quality and runs Metro 2033 Redux Next Gen at 4k 120 fps through OptiScaler's XeFG, while native DLSS MFG at 4x and 6x still hitches in combat here; the thread names an RTX 3080, the hardware the release says the standalone route has not been tested on.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/207"
+        },
+        {
+          "text": "The v1.7.3 release names this issue and says the picked count reaches the frame generator again in follow mode; no player has confirmed it yet.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },
@@ -779,7 +807,7 @@
       "verdict": "works-with-tweaks",
       "notes": [
         {
-          "text": "Listed upstream for the OptiScaler plugin route; this game needs the project's own OptiScaler build.",
+          "text": "Listed upstream for the OptiScaler plugin route; since v1.7.3 a current OptiScaler nightly works there, the author's build is optional.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/blob/main/docs/compatibility.md"
         }
       ]
@@ -1011,6 +1039,10 @@
         {
           "text": "On v1.7.2 3x and 4x reproducibly hang the GPU with DXGI_ERROR_DEVICE_HUNG 20 to 30 seconds into play on an RTX 4080 SUPER, while a clean no-mod baseline stayed up for about ten minutes with the game's own 2x; an access violation inside winmm.dll followed a frame generation toggle, and [RtxHair] Universal=0 made no difference.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/208"
+        },
+        {
+          "text": "v1.7.3 restores path-traced hair on patch 5.02 and fixes the crash after toggling frame generation, but its own known-issues list still carries the 3x and 4x GPU hang, so the hang above is unchanged.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },
@@ -1029,6 +1061,10 @@
         {
           "text": "On v1.7.2 with WINMM.dll and standalone XeFG (no OptiScaler, no ASI loader) the selected count never applies: the generated-frame count stays at 1 while the panel cycles 4, 5, 2 and 3, and the status file shows route=pending ready=0 with routeFailure=8.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/204"
+        },
+        {
+          "text": "The v1.7.3 release names this issue and says the picked count reaches the frame generator again in follow mode; no player has confirmed it yet.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },
@@ -1057,6 +1093,10 @@
         {
           "text": "On v1.7.2 with version.dll an RTX 4060 Laptop player on driver 621.01 cannot turn MFG on at all; only 2x frame generation works and the panel stays waiting for an active DLSS-G pipeline.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/issues/211"
+        },
+        {
+          "text": "v1.7.3 names this issue for the count fix, keeps XeMFG on the CUDA port with ReShade loaded, and contains an XeLL fault under Wine; no player confirmation yet.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },
@@ -1075,6 +1115,10 @@
         {
           "text": "Listed upstream under the OptiScaler route as an alternative way to run the mod.",
           "source": "https://github.com/dashdogy/MFG-Unlocker/blob/main/docs/compatibility.md"
+        },
+        {
+          "text": "v1.7.3 lets Vulkan games that bring their own NGX loader reach the driver runtime, naming this game; unconfirmed by players.",
+          "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3"
         }
       ]
     },

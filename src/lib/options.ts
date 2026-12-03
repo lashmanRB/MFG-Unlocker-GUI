@@ -42,6 +42,7 @@ export const languageChoices: Choice<string>[] = [
   { value: "auto", label: "Auto (system)" },
   { value: "en", label: "English" },
   { value: "fr-FR", label: "French" },
+  { value: "ru-RU", label: "Russian" },
   { value: "zh-CN", label: "Chinese (simplified)" },
   { value: "uk-UA", label: "Ukrainian" },
   { value: "it-IT", label: "Italian" },

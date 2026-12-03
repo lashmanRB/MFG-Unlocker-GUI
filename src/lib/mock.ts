@@ -125,8 +125,8 @@ const cyberpunk = makeGame({
   },
   install: {
     dllName: "winmm.dll",
-    version: "v1.6.1",
-    sha256: "abe4d6ae7eab1ea4cacc4775b05521c459516ed72f434784e4420080571e87c5",
+    version: "v1.7.3",
+    sha256: "004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222",
     binkBackup: null,
     installedAt: now - 86_400,
     previous: null,
@@ -389,17 +389,17 @@ const statusByGame = new Map<string, StatusSummary>([
 ]);
 
 const release: ReleaseInfo = {
-  tag: "v1.6.1",
-  name: "Universal MFG Unlocker - V1.6.1",
-  publishedAt: "2026-10-20T00:55:17Z",
-  assetName: "MFGUnlocker-v1.6.1.zip",
-  sizeBytes: 2_713_094,
-  sha256: "abe4d6ae7eab1ea4cacc4775b05521c459516ed72f434784e4420080571e87c5",
+  tag: "v1.7.3",
+  name: "Universal MFG Unlocker - V1.7.3",
+  publishedAt: "2026-12-03T06:29:41Z",
+  assetName: "MFGUnlocker-v1.7.3.zip",
+  sizeBytes: 5_365_303,
+  sha256: "004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222",
   downloadUrl:
-    "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.6.1/MFGUnlocker-v1.6.1.zip",
-  pageUrl: "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.6.1",
-  cachedVersion: "v1.6.1",
-  cachedDllPath: "C:\\Users\\lashm\\AppData\\Roaming\\MFG Unlocker GUI\\release\\v1.6.1\\MFGUnlocker.dll",
+    "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
+  pageUrl: "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3",
+  cachedVersion: "v1.7.3",
+  cachedDllPath: "C:\\Users\\lashm\\AppData\\Roaming\\MFG Unlocker GUI\\release\\v1.7.3\\MFGUnlocker.dll",
 };
 
 const appUpdate: AppUpdate = {
