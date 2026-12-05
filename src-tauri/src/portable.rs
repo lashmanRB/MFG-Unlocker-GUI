@@ -16,12 +16,6 @@ pub fn data_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-pub fn webview_dir() -> Option<PathBuf> {
-    let dir = exe_dir().ok()?.join("data").join("webview");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

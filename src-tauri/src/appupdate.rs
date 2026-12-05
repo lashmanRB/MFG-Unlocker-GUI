@@ -137,7 +137,7 @@ pub fn prepare(data_dir: &Path, update: &AppUpdate, exe: &Path) -> Result<PathBu
 }
 
 // The new instance has to start after this process is gone: two of them at once
-// would fight over the WebView2 folder. A short lived hidden PowerShell waits for
+// would fight over the same data folder. A short lived hidden PowerShell waits for
 // this pid and then starts the file that is now in place.
 pub fn relaunch(exe: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
