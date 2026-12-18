@@ -1,10 +1,11 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub struct FoundExe {
-    pub path: std::path::PathBuf,
+    pub path: PathBuf,
     pub name: String,
     pub size: u64,
 }
@@ -176,6 +177,125 @@ pub struct DllProbe {
     pub vulkan: bool,
     pub optiscaler: bool,
     pub dlss5: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TargetProbe {
+    // 0 unknown, 32 or 64 from the PE machine field.
+    pub bits: u8,
+    pub dx11: bool,
+    pub dx12: bool,
+    pub dx9: bool,
+    pub dx10: bool,
+    pub vulkan: bool,
+}
+
+impl TargetProbe {
+    pub fn modern_dx(&self) -> bool {
+        self.dx11 || self.dx12
+    }
+}
+
+// The scene feed works from how a 64-bit DirectX 11 or 12 game draws, not from
+// a DLSS integration. A small PE check and the renderer names in the game and
+// its Unity player tell us whether it is worth offering that path.
+pub fn probe_target(exe_path: Option<&Path>) -> TargetProbe {
+    let mut target = TargetProbe::default();
+    let Some(exe) = exe_path.filter(|path| path.is_file()) else {
+        return target;
+    };
+    let mut header = [0u8; 0x800];
+    let Ok(mut file) = fs::File::open(exe) else {
+        return target;
+    };
+    let read = file.read(&mut header).unwrap_or(0);
+    if read >= 64 && &header[..2] == b"MZ" {
+        let pe = u32::from_le_bytes(header[0x3c..0x40].try_into().unwrap()) as usize;
+        if pe + 6 <= read && &header[pe..pe + 4] == b"PE\0\0" {
+            target.bits = match u16::from_le_bytes(header[pe + 4..pe + 6].try_into().unwrap()) {
+                0x8664 => 64,
+                0x14c => 32,
+                _ => 0,
+            };
+        }
+    }
+    // Import names sit in the file headers; don't read whole multi-hundred-MB games on every scan.
+    scan_renderer_names(exe, &mut target, 2 * 1024 * 1024);
+
+    // Unity keeps its Direct3D imports in UnityPlayer.dll, not the small player exe.
+    if !target.modern_dx() {
+        if let Some(dir) = exe.parent() {
+            for dll in ["UnityPlayer.dll", "GameAssembly.dll"] {
+                let path = dir.join(dll);
+                if path.is_file() {
+                    scan_renderer_names(&path, &mut target, 4 * 1024 * 1024);
+                    if target.modern_dx() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    target
+}
+
+fn scan_renderer_names(path: &Path, target: &mut TargetProbe, limit: u64) {
+    let Ok(mut file) = fs::File::open(path) else {
+        return;
+    };
+    const CHUNK: usize = 4 * 1024 * 1024;
+    const OVERLAP: usize = 64;
+    let mut carry = Vec::new();
+    let mut scanned = 0u64;
+    loop {
+        let mut buffer = vec![0u8; CHUNK];
+        let read = file.read(&mut buffer).unwrap_or(0);
+        if read == 0 {
+            break;
+        }
+        buffer.truncate(read);
+        let mut joined = carry.clone();
+        joined.extend_from_slice(&buffer);
+        check_renderer_bytes(&joined, target);
+        scanned += read as u64;
+        if scanned >= limit {
+            break;
+        }
+        let keep = joined.len().min(OVERLAP);
+        carry = joined[joined.len() - keep..].to_vec();
+    }
+}
+
+fn check_renderer_bytes(bytes: &[u8], target: &mut TargetProbe) {
+    let contains = |name: &str| {
+        let narrow = name.as_bytes();
+        let wide: Vec<u8> = narrow.iter().flat_map(|byte| [*byte, 0]).collect();
+        contains_ci(bytes, narrow) || contains(bytes, &wide)
+    };
+    target.dx11 |= contains("d3d11.dll");
+    target.dx12 |= contains("d3d12.dll");
+    target.dx9 |= contains("d3d9.dll");
+    target.dx10 |= contains("d3d10.dll");
+    target.vulkan |= contains("vulkan-1.dll");
+}
+
+fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some(first) = needle.first() else { return true };
+    let first = first.to_ascii_lowercase();
+    let mut at = 0;
+    while at + needle.len() <= haystack.len() {
+        if haystack[at].to_ascii_lowercase() == first
+            && haystack[at + 1..at + needle.len()].eq_ignore_ascii_case(&needle[1..])
+        {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 impl DllProbe {
@@ -357,5 +477,32 @@ mod tests {
     #[test]
     fn no_candidates_pick_nothing() {
         assert!(pick_default_exe(&[], "Anything", "Anything").is_none());
+    }
+
+    #[test]
+    fn reads_target_bitness_and_directx_renderer_names() {
+        let root = std::env::temp_dir().join(format!("mfg-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut bytes = vec![0u8; 0x200];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        bytes.extend_from_slice(b"imports d3d11.dll and dxgi.dll\0");
+        bytes.extend_from_slice(b"v\x00u\x00l\x00k\x00a\x00n\x00-\x001\x00.\x00d\x00l\x00l\x00");
+        let exe = root.join("Game.exe");
+        fs::write(&exe, &bytes).unwrap();
+        let target = probe_target(Some(&exe));
+        assert_eq!(target.bits, 64);
+        assert!(target.dx11);
+        assert!(!target.dx12);
+        assert!(target.vulkan);
+        assert!(target.modern_dx());
+
+        bytes[0x84..0x86].copy_from_slice(&0x14cu16.to_le_bytes());
+        fs::write(&exe, &bytes).unwrap();
+        assert_eq!(probe_target(Some(&exe)).bits, 32);
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,14 +1,27 @@
 use crate::gamedir;
-use crate::model::{CompatReport, GpuInfo};
+use crate::model::{CompatReport, GpuInfo, STREAMLINE_DIR};
 use std::path::Path;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 use winreg::RegKey;
 
 const GPU_CLASS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
+#[cfg(test)]
 pub fn classify(game_dir: &Path, exe_dir: Option<&Path>) -> CompatReport {
+    classify_with_target(game_dir, exe_dir, &gamedir::TargetProbe::default())
+}
+
+pub fn classify_with_target(
+    game_dir: &Path,
+    exe_dir: Option<&Path>,
+    target: &gamedir::TargetProbe,
+) -> CompatReport {
     let work_dir = exe_dir.unwrap_or(game_dir);
     let probe = gamedir::probe_dlls(work_dir);
+    let has_streamline_folder = work_dir
+        .join(STREAMLINE_DIR)
+        .join("sl.interposer.dll")
+        .is_file();
     let mut notes = Vec::new();
 
     let state = match (probe.frame_gen, probe.streamline) {
@@ -24,9 +37,43 @@ pub fn classify(game_dir: &Path, exe_dir: Option<&Path>) -> CompatReport {
         // DLSS is integrated, just not frame generation, so that is a real answer
         (false, false) if probe.super_res => "no-frame-gen",
         (false, false) => {
-            notes.push("No DLSS files beside the executable. The game may still receive Frame Generation through an NVIDIA app override.".into());
+            // Replaced below by the scene feed result for this target.
             "unknown"
         }
+    };
+
+    let state = if matches!(state, "no-frame-gen" | "unknown") {
+        if target.bits == 32 {
+            notes.push("The scene feed needs a 64-bit game. This executable is 32-bit.".into());
+            "unsupported-32"
+        } else if target.modern_dx() {
+            let api = if target.dx12 { "DirectX 12" } else { "DirectX 11" };
+            notes.push(format!(
+                "No DLSS Frame Generation files found. MFG Unlocker 1.8 can add DLSS, DLAA and Frame Generation up to 6x through its scene feed in this 64-bit {api} game."
+            ));
+            if probe.streamline {
+                notes.push("This game already ships Streamline for its own DLSS features. It does not need the separate RTXMFG-Streamline folder.".into());
+            } else if has_streamline_folder {
+                notes.push("The RTXMFG-Streamline runtime is present beside the game executable.".into());
+            } else {
+                notes.push("RTX cards need the RTXMFG-Streamline runtime for this route. The app can copy it from the mod download when installing.".into());
+            }
+            "scene-feed"
+        } else if target.bits == 64 && target.vulkan && !target.dx9 && !target.dx10 {
+            notes.push("Vulkan only. The scene feed needs DirectX 11 or 12; XeMFG standalone can still work in some Vulkan games with DLSS upscaling.".into());
+            "vulkan-only"
+        } else if target.bits == 64 && (target.dx9 || target.dx10) {
+            notes.push("The scene feed needs DirectX 11 or 12. This game only showed a DirectX 9 or 10 renderer.".into());
+            "unsupported-dx9"
+        } else if target.bits == 64 {
+            notes.push("This is a 64-bit game. The renderer could not be identified as DirectX 11 or 12 from the executable, but the scene feed is worth trying in 64-bit DirectX 11 or 12 games.".into());
+            "scene-candidate"
+        } else {
+            notes.push("Could not confirm the game is 64-bit DirectX 11 or 12. The scene feed does not support 32-bit, DirectX 9 or Vulkan games; try it in 64-bit DirectX 11 or 12 titles.".into());
+            "scene-candidate"
+        }
+    } else {
+        state
     };
 
     if probe.super_res && !probe.frame_gen {
@@ -47,6 +94,12 @@ pub fn classify(game_dir: &Path, exe_dir: Option<&Path>) -> CompatReport {
         has_vulkan: probe.vulkan,
         has_opti_scaler: probe.optiscaler,
         has_dlss5: probe.dlss5,
+        has_streamline_folder,
+        bits: target.bits,
+        has_dx11: target.dx11,
+        has_dx12: target.dx12,
+        has_dx9: target.dx9,
+        has_dx10: target.dx10,
         notes,
         nvidia_tier: 0,
         nvidia_name: None,
@@ -119,7 +172,7 @@ fn registry_gpu_names() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, describe_gpu};
+    use super::{classify, classify_with_target, describe_gpu, STREAMLINE_DIR};
 
     #[test]
     fn super_resolution_alone_reads_as_no_frame_gen() {
@@ -130,13 +183,13 @@ mod tests {
         std::fs::write(game.join("nvngx_dlss.dll"), b"x").unwrap();
 
         let report = classify(&game, None);
-        assert_eq!(report.state, "no-frame-gen");
+        assert_eq!(report.state, "scene-candidate");
         assert!(report.has_super_res);
         assert!(!report.has_frame_gen);
 
         std::fs::remove_file(game.join("nvngx_dlss.dll")).unwrap();
         let report = classify(&game, None);
-        assert_eq!(report.state, "unknown");
+        assert_eq!(report.state, "scene-candidate");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -155,5 +208,31 @@ mod tests {
     fn only_dlss_capable_cards_report_a_multiplier() {
         assert_eq!(describe_gpu("NVIDIA GeForce RTX 4070").max_multiplier, 6);
         assert_eq!(describe_gpu("AMD Radeon RX 7800 XT").max_multiplier, 0);
+    }
+
+    #[test]
+    fn scene_feed_targets_are_offered_without_dlss_files() {
+        let root = std::env::temp_dir().join(format!("mfg-scene-{}", std::process::id()));
+        let game = root.join("game");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&game).unwrap();
+        let mut target = crate::gamedir::TargetProbe { bits: 64, dx11: true, ..Default::default() };
+        let report = classify_with_target(&game, Some(&game), &target);
+        assert_eq!(report.state, "scene-feed");
+        assert!(report.has_dx11);
+        assert!(!report.has_streamline_folder);
+        assert!(report.notes.iter().any(|note| note.contains("MFG Unlocker 1.8")));
+
+        std::fs::create_dir_all(game.join(STREAMLINE_DIR)).unwrap();
+        std::fs::write(game.join(STREAMLINE_DIR).join("sl.interposer.dll"), b"x").unwrap();
+        assert!(classify_with_target(&game, Some(&game), &target).has_streamline_folder);
+
+        target.bits = 32;
+        assert_eq!(classify_with_target(&game, Some(&game), &target).state, "unsupported-32");
+        target = crate::gamedir::TargetProbe { bits: 64, vulkan: true, ..Default::default() };
+        assert_eq!(classify_with_target(&game, Some(&game), &target).state, "vulkan-only");
+        target = crate::gamedir::TargetProbe { bits: 64, dx12: true, ..Default::default() };
+        assert_eq!(classify_with_target(&game, Some(&game), &target).state, "scene-feed");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
