@@ -1,4 +1,4 @@
-use crate::model::{InstallInfo, PreviousInstall, MOD_DLL_NAME};
+use crate::model::{InstallInfo, PreviousInstall, MOD_DLL_NAME, STREAMLINE_DIR};
 use crate::release;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +26,17 @@ const MARKER_SCAN_LIMIT: u64 = 16 * 1024 * 1024;
 // Below this, two files of nearly the same size say nothing about either of them.
 const SIMILAR_SIZE_FLOOR: u64 = 256 * 1024;
 
+#[cfg(test)]
 pub fn install(data_dir: &Path, game_dir: &Path, dll_name: &str) -> Result<InstallInfo, String> {
+    install_with(data_dir, game_dir, dll_name, false)
+}
+
+pub fn install_with(
+    data_dir: &Path,
+    game_dir: &Path,
+    dll_name: &str,
+    streamline: bool,
+) -> Result<InstallInfo, String> {
     let name = checked_name(dll_name)?;
     if !game_dir.is_dir() {
         return Err(format!("The game folder {} does not exist.", game_dir.display()));
@@ -47,6 +57,7 @@ pub fn install(data_dir: &Path, game_dir: &Path, dll_name: &str) -> Result<Insta
 
     // Updating an older build of the mod keeps it here, so undo can go back to it.
     let previous = stash_previous(data_dir, game_dir, &target, &name, &cached);
+    let same_build_present = target.is_file();
 
     std::fs::copy(&cached.dll_path, &target).map_err(|error| {
         restore_bink(game_dir, &name, bink_backup.as_deref());
@@ -62,6 +73,23 @@ pub fn install(data_dir: &Path, game_dir: &Path, dll_name: &str) -> Result<Insta
         return Err(format!("The copy of {name} did not match the download, so it was removed."));
     }
 
+    let streamline = if streamline && !game_dir.join(STREAMLINE_DIR).exists() {
+        match install_streamline(&cached, game_dir) {
+            Ok(()) => true,
+            Err(error) => {
+                let _ = std::fs::remove_file(&target);
+                restore_previous(&target, previous.as_ref());
+                if previous.is_none() && same_build_present {
+                    let _ = std::fs::copy(&cached.dll_path, &target);
+                }
+                restore_bink(game_dir, &name, bink_backup.as_deref());
+                return Err(error);
+            }
+        }
+    } else {
+        false
+    };
+
     Ok(InstallInfo {
         dll_name: name,
         version: Some(cached.tag),
@@ -69,7 +97,55 @@ pub fn install(data_dir: &Path, game_dir: &Path, dll_name: &str) -> Result<Insta
         bink_backup,
         installed_at: release::unix_now(),
         previous,
+        streamline,
     })
+}
+
+fn install_streamline(cached: &release::CachedRelease, game_dir: &Path) -> Result<(), String> {
+    let source = cached
+        .streamline_dir
+        .as_ref()
+        .ok_or_else(|| "this mod release does not include the RTXMFG-Streamline runtime; refresh the release and try again".to_string())?;
+    let target = game_dir.join(STREAMLINE_DIR);
+    let part = game_dir.join(format!("{STREAMLINE_DIR}.gui.part"));
+    let _ = std::fs::remove_dir_all(&part);
+    std::fs::create_dir_all(&part)
+        .map_err(|error| format!("cannot create {}: {error}", part.display()))?;
+    let result = (|| -> Result<(), String> {
+        for entry in std::fs::read_dir(source)
+            .map_err(|error| format!("cannot read {}: {error}", source.display()))?
+            .flatten()
+        {
+            if !entry.path().is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let from = entry.path();
+            let to = part.join(&name);
+            std::fs::copy(&from, &to)
+                .map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
+        }
+        let installed = part.join("sl.interposer.dll");
+        let expected = cached.streamline_sha256.as_deref().unwrap_or_default();
+        let actual = release::sha256_file(&installed)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err("the RTXMFG-Streamline copy did not match the verified download, so it was removed.".to_string());
+        }
+        std::fs::rename(&part, &target)
+            .map_err(|error| format!("cannot place {}: {error}", target.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+    }
+    result
+}
+
+pub fn remove_streamline(game_dir: &Path) {
+    let target = game_dir.join(STREAMLINE_DIR);
+    if target.is_dir() {
+        let _ = std::fs::remove_dir_all(target);
+    }
 }
 
 fn stash_previous(
@@ -308,6 +384,41 @@ mod tests {
         assert!(!game.join("version.dll").exists());
         // Remove twice: a missing file is not an error.
         uninstall(&game, &info).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn installs_the_optional_streamline_runtime_without_touching_existing_files() {
+        let root = scratch("streamlineruntime");
+        let data = data_dir(&root, "v9.9.9");
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+        let source = data.join("release").join("v9.9.9").join(STREAMLINE_DIR);
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("sl.interposer.dll"), b"MZ NVIDIA interposer").unwrap();
+        fs::write(source.join("LICENSE-Streamline.txt"), b"license").unwrap();
+
+        let info = install_with(&data, &game, "version.dll", true).unwrap();
+        assert!(info.streamline);
+        let target = game.join(STREAMLINE_DIR);
+        assert_eq!(fs::read(target.join("sl.interposer.dll")).unwrap(), b"MZ NVIDIA interposer");
+        assert!(target.join("LICENSE-Streamline.txt").is_file());
+
+        let existing = data_dir(&root.join("existing"), "v9.9.9");
+        let existing_source = existing.join("release").join("v9.9.9").join(STREAMLINE_DIR);
+        fs::create_dir_all(&existing_source).unwrap();
+        fs::write(existing_source.join("sl.interposer.dll"), b"new bundle").unwrap();
+        let existing_game = root.join("existing-game");
+        fs::create_dir_all(existing_game.join(STREAMLINE_DIR)).unwrap();
+        fs::write(existing_game.join(STREAMLINE_DIR).join("sl.interposer.dll"), b"user's own").unwrap();
+        let info = install_with(&existing, &existing_game, "version.dll", true).unwrap();
+        assert!(!info.streamline);
+        assert_eq!(fs::read(existing_game.join(STREAMLINE_DIR).join("sl.interposer.dll")).unwrap(), b"user's own");
+        remove_streamline(&game);
+        assert!(!game.join(STREAMLINE_DIR).exists());
+        fs::remove_dir_all(&source).unwrap();
+        assert!(install_with(&data, &game, "version.dll", true).is_err());
+        assert_eq!(fs::read(game.join("version.dll")).unwrap(), FAKE_DLL, "a missing runtime must not remove the working proxy");
         let _ = fs::remove_dir_all(&root);
     }
 
