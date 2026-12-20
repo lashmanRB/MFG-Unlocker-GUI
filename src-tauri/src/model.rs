@@ -19,6 +19,12 @@ pub struct CompatReport {
     pub has_vulkan: bool,
     pub has_opti_scaler: bool,
     pub has_dlss5: bool,
+    pub has_streamline_folder: bool,
+    pub bits: u8,
+    pub has_dx11: bool,
+    pub has_dx12: bool,
+    pub has_dx9: bool,
+    pub has_dx10: bool,
     pub notes: Vec<String>,
     // NVIDIA's published per title entry: 0 not listed, 2 Frame Generation without
     // an MFG override, 4 and 6 their MFG ceiling.
@@ -52,6 +58,9 @@ pub struct InstallInfo {
     pub installed_at: u64,
     // The mod build this install replaced, kept aside so an undo can put it back.
     pub previous: Option<PreviousInstall>,
+    // The RTXMFG-Streamline folder this app copied into the game folder.
+    #[serde(default)]
+    pub streamline: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -115,7 +124,7 @@ pub struct ReleaseInfo {
     pub cached_dll_path: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GameSettings {
     pub mode: String,
@@ -123,6 +132,7 @@ pub struct GameSettings {
     pub dynamic_target_frame_rate: u32,
     pub dynamic_lock_to_refresh_rate: bool,
     pub dynamic_custom_target_frame_rate: u32,
+    pub dynamic_max_multiplier: u32,
     pub dlssg_preset: u32,
     pub dlss_sr_preset: u32,
     pub dlss_rr_preset: u32,
@@ -152,7 +162,20 @@ pub struct GameSettings {
     pub xemfg_target_as_cap: bool,
     pub xemfg_flip_queue: u32,
     pub xemfg_streamline: Option<u32>,
+    pub xemfg_block_hudless: bool,
     pub latency_pacing: u32,
+    pub scene_feed_enabled: bool,
+    pub scene_feed_dlss: bool,
+    pub scene_feed_jitter: bool,
+    pub scene_feed_dlss_mode: String,
+    pub scene_feed_opti_dlss_mode: String,
+    pub scene_feed_opti_upscale_only: bool,
+    pub scene_feed_mip_bias: String,
+    pub scene_feed_layer_view: String,
+    pub scene_feed_layer_view_opacity: u32,
+    pub scene_feed_layer_view_hudless: bool,
+    pub scene_feed_game_motion_blur: bool,
+    pub scene_feed_game_taa: bool,
     pub dlss5: bool,
     pub dlss5_hook_stage: u32,
     pub dlss5_model: u32,
@@ -176,6 +199,7 @@ impl Default for GameSettings {
             dynamic_target_frame_rate: 0,
             dynamic_lock_to_refresh_rate: true,
             dynamic_custom_target_frame_rate: 120,
+            dynamic_max_multiplier: 0,
             dlssg_preset: 0,
             dlss_sr_preset: 0,
             dlss_rr_preset: 0,
@@ -201,11 +225,24 @@ impl Default for GameSettings {
             xemfg_dynamic: false,
             xemfg_target_fps: 0,
             xemfg_rounding: 1,
-            xemfg_allow1x: false,
+            xemfg_allow1x: true,
             xemfg_target_as_cap: false,
             xemfg_flip_queue: 0,
             xemfg_streamline: None,
+            xemfg_block_hudless: false,
             latency_pacing: 0,
+            scene_feed_enabled: true,
+            scene_feed_dlss: true,
+            scene_feed_jitter: true,
+            scene_feed_dlss_mode: "game".into(),
+            scene_feed_opti_dlss_mode: "auto".into(),
+            scene_feed_opti_upscale_only: false,
+            scene_feed_mip_bias: "auto".into(),
+            scene_feed_layer_view: "off".into(),
+            scene_feed_layer_view_opacity: 100,
+            scene_feed_layer_view_hudless: true,
+            scene_feed_game_motion_blur: false,
+            scene_feed_game_taa: false,
             dlss5: false,
             dlss5_hook_stage: 0,
             dlss5_model: 0,
@@ -253,6 +290,17 @@ pub struct StatusSummary {
     pub latency_fg_us: u64,
     pub latency_display_us: u64,
     pub latency_age_ms: u64,
+    pub dynamic_running_multiplier: u32,
+    pub dynamic_max_multiplier: u32,
+    pub dynamic_max_ceiling: u32,
+    pub dynamic_max_restart_required: bool,
+    pub dlss5_other_mod: u32,
+    pub discovery_engine_name: String,
+    pub discovery_api: String,
+    pub discovery_feed: String,
+    pub xess_active: bool,
+    pub xess_applied: u32,
+    pub xess_status: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -315,6 +363,8 @@ pub struct StoredGame {
     pub size_on_disk: Option<u64>,
     pub library_path: Option<String>,
     pub previous: Option<PreviousInstall>,
+    #[serde(default)]
+    pub streamline: bool,
 }
 
 impl StoredGame {
@@ -327,6 +377,7 @@ impl StoredGame {
             bink_backup: self.bink_backup.clone(),
             installed_at: self.installed_at.unwrap_or(0),
             previous: self.previous.clone(),
+            streamline: self.streamline,
         })
     }
 }
@@ -348,3 +399,5 @@ pub const STATUS_FILE: &str = "RTXMFG-Universal.status.json";
 pub const UI_INI: &str = "RTX40MFG-UI.ini";
 pub const MOD_DLL_NAME: &str = "MFGUnlocker.dll";
 pub const LOG_PREFIX: &str = "RTXMFG";
+pub const MOD_DATA_DIR: &str = "MFG-Unlocker";
+pub const STREAMLINE_DIR: &str = "RTXMFG-Streamline";
