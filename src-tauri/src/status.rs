@@ -37,6 +37,17 @@ pub fn read(game_dir: &Path) -> Option<StatusSummary> {
         latency_fg_us: integer(object, &["latencyFgUs"]),
         latency_display_us: integer(object, &["latencyDisplayUs"]),
         latency_age_ms: integer(object, &["latencyAgeMs"]),
+        dynamic_running_multiplier: integer(object, &["dynamicRunningMultiplier"]) as u32,
+        dynamic_max_multiplier: integer(object, &["dynamicMaxMultiplier"]) as u32,
+        dynamic_max_ceiling: integer(object, &["dynamicMaxCeiling"]) as u32,
+        dynamic_max_restart_required: flag(object, &["dynamicMaxRestartRequired"]),
+        dlss5_other_mod: integer(object, &["dlss5OtherMod"]) as u32,
+        discovery_engine_name: text(object, &["discoveryEngineName"]),
+        discovery_api: text(object, &["discoveryApi"]),
+        discovery_feed: text(object, &["discoveryFeed"]),
+        xess_active: flag(object, &["xessEnabled"]),
+        xess_applied: integer(object, &["xessApplied"]) as u32,
+        xess_status: text(object, &["xessStatus"]),
     })
 }
 
@@ -204,6 +215,29 @@ mod tests {
 
         std::fs::write(game.join(STATUS_FILE), "not json").unwrap();
         assert!(read(&game).is_none());
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn reads_v18_dynamic_limit_scene_feed_and_handoff_fields() {
+        let game = scratch("v18");
+        std::fs::write(
+            game.join(STATUS_FILE),
+            r#"{"heartbeat":1,"dynamicRunningMultiplier":4,"dynamicMaxMultiplier":4,"dynamicMaxCeiling":5,"dynamicMaxRestartRequired":true,"dlss5OtherMod":2,"discoveryEngineName":"Unity","discoveryApi":"Direct3D 11","discoveryFeed":"available","xessEnabled":true,"xessApplied":3,"xessStatus":"Ready"}"#,
+        )
+        .unwrap();
+        let status = read(&game).unwrap();
+        assert_eq!(status.dynamic_running_multiplier, 4);
+        assert_eq!(status.dynamic_max_multiplier, 4);
+        assert_eq!(status.dynamic_max_ceiling, 5);
+        assert!(status.dynamic_max_restart_required);
+        assert_eq!(status.dlss5_other_mod, 2);
+        assert_eq!(status.discovery_engine_name, "Unity");
+        assert_eq!(status.discovery_api, "Direct3D 11");
+        assert_eq!(status.discovery_feed, "available");
+        assert!(status.xess_active);
+        assert_eq!(status.xess_applied, 3);
+        assert_eq!(status.xess_status, "Ready");
         let _ = std::fs::remove_dir_all(&game);
     }
 }
