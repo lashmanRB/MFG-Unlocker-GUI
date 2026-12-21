@@ -865,6 +865,333 @@ pub fn export_code(game_dir: &Path) -> Result<String, String> {
     Ok(encode(&current_settings(game_dir), ""))
 }
 
+#[derive(Clone, Debug)]
+struct ModIniValue {
+    section: String,
+    key: String,
+    value: String,
+}
+
+fn parse_mod_ini(content: &str) -> Vec<ModIniValue> {
+    let mut values = Vec::new();
+    let mut section = String::new();
+    for raw in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
+        let line = raw.trim_matches([' ', '\t', '\r']);
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            section = rest
+                .find(']')
+                .map(|close| rest[..close].trim().to_string())
+                .unwrap_or_default();
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            if !section.is_empty() && !key.is_empty() {
+                values.push(ModIniValue {
+                    section: section.clone(),
+                    key: key.to_string(),
+                    value: value.trim().to_string(),
+                });
+            }
+        }
+    }
+    values
+}
+
+fn mod_value<'a>(values: &'a [ModIniValue], section: &str, key: &str) -> Option<&'a str> {
+    values
+        .iter()
+        .find(|value| value.section.eq_ignore_ascii_case(section) && value.key.eq_ignore_ascii_case(key))
+        .map(|value| value.value.as_str())
+}
+
+fn parse_mod_number(text: &str) -> Option<f32> {
+    let number = text.trim().parse::<f32>().ok()?;
+    number.is_finite().then_some(number)
+}
+
+fn parse_mod_flag(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
+}
+
+struct ModIniReader<'a> {
+    values: &'a [ModIniValue],
+    section: &'a str,
+    read: u32,
+}
+
+impl<'a> ModIniReader<'a> {
+    fn new(values: &'a [ModIniValue], section: &'a str) -> Self {
+        Self { values, section, read: 0 }
+    }
+
+    fn real(&mut self, key: &str, target: &mut f32, scale: f32) -> bool {
+        let Some(value) = mod_value(self.values, self.section, key).and_then(parse_mod_number) else {
+            return false;
+        };
+        *target = value * scale;
+        self.read += 1;
+        true
+    }
+
+    fn choice(&mut self, key: &str, target: &mut u32, minimum: u32, maximum: u32) -> bool {
+        let Some(value) = mod_value(self.values, self.section, key).and_then(parse_mod_number) else {
+            return false;
+        };
+        if value.fract() != 0.0 || value < minimum as f32 || value > maximum as f32 {
+            return false;
+        }
+        *target = value as u32;
+        self.read += 1;
+        true
+    }
+
+    fn flag(&mut self, key: &str, target: &mut bool) -> bool {
+        let Some(value) = mod_value(self.values, self.section, key).and_then(parse_mod_flag) else {
+            return false;
+        };
+        *target = value;
+        self.read += 1;
+        true
+    }
+}
+
+struct FoundMod {
+    name: String,
+    settings: Settings,
+}
+
+fn read_renodx_dlss(values: &[ModIniValue], found: &mut Vec<FoundMod>) {
+    let mut slots = Vec::new();
+    for slot in 1..=3u32 {
+        let section = format!("RENODX-DLSS-preset{slot}");
+        let mut settings = Settings::default();
+        let mut look = ModIniReader::new(values, &section);
+        look.real("DirectNeuralRenderingIntensity", &mut settings.intensity, 1.0);
+        look.choice("DirectNeuralRenderingStyle", &mut settings.model, 0, 2);
+        look.real("DirectNeuralRenderingLocalStructureStrength", &mut settings.structure, 1.0);
+        look.real("DirectNeuralRenderingLocalToneStrength", &mut settings.tone, 1.0);
+        look.flag("DirectNeuralRenderingAutoMask", &mut settings.character_mask);
+        look.real("DirectNeuralRenderingSkinStructureStrength", &mut settings.character, 1.0);
+        look.real("DirectNeuralRenderingProcessingScale", &mut settings.scale, 1.0);
+        look.choice("DirectNeuralRenderingFilterDomain", &mut settings.domain, 0, 2);
+        look.choice("DirectNeuralRenderingDownsampleFilter", &mut settings.downsample, 0, 2);
+        look.choice("DirectNeuralRenderingUpsampleFilter", &mut settings.upsample, 0, 2);
+        look.choice("DirectNeuralRenderingScaleReconstruction", &mut settings.reconstruction, 0, 1);
+        look.choice("DirectNeuralRenderingPreset", &mut settings.preset, 0, 2);
+        look.choice("DirectNeuralRenderingPassCount", &mut settings.passes, 1, 10);
+        look.choice("DirectNeuralRenderingSignalEncoding", &mut settings.signal, 0, 2);
+        look.flag("DirectNeuralRenderingBlockHudless", &mut settings.block_hudless);
+        look.real("DirectNeuralRenderingExposure", &mut settings.exposure, 1.0);
+        look.choice("DirectNeuralRenderingExposureMode", &mut settings.exposure_mode, 0, 2);
+        if look.read == 0 {
+            continue;
+        }
+        let mut shared = ModIniReader::new(values, "RENODX-DLSS");
+        let mut stage = 0;
+        if shared.choice("DirectNeuralRenderingHookStage", &mut stage, 0, 3) && stage != 0 {
+            settings.stage = stage;
+        }
+        shared.choice("DirectNeuralRenderingReuseDlssUpscalingResources", &mut settings.resources, 0, 2);
+        shared.choice("DirectNeuralRenderingUiCorrectionMode", &mut settings.ui_correction, 0, 2);
+        shared.choice("DirectNeuralRenderingEncoding", &mut settings.encoding, 0, 5);
+        shared.real("DirectNeuralRenderingDiffuseWhiteNits", &mut settings.diffuse_white, 1.0);
+        shared.flag("DirectNeuralRenderingDiffuseWhiteOverride", &mut settings.diffuse_white_override);
+        slots.push((slot, sanitize(settings)));
+    }
+    let single = slots.len() == 1;
+    for (slot, settings) in slots {
+        let name = if single {
+            "RenoDX DLSS".to_string()
+        } else {
+            format!("RenoDX DLSS #{slot}")
+        };
+        found.push(FoundMod { name, settings });
+    }
+}
+
+fn read_renodx_dlss5(values: &[ModIniValue], found: &mut Vec<FoundMod>) {
+    let mut settings = Settings::default();
+    let mut reader = ModIniReader::new(values, "RenoDX.DLSS5");
+    reader.choice("NRPreset", &mut settings.preset, 0, 2);
+    reader.choice("NRStyle", &mut settings.model, 0, 2);
+    reader.real("NRIntensity", &mut settings.intensity, 1.0);
+    reader.real("NRLocalStructure", &mut settings.structure, 1.0);
+    reader.real("NRLocalTone", &mut settings.tone, 1.0);
+    reader.real("NRSkinStructure", &mut settings.character, 1.0);
+    reader.flag("NRAutoMask", &mut settings.character_mask);
+    let mut flag = false;
+    if reader.flag("NRUICorrection", &mut flag) {
+        settings.ui_correction = if flag { 2 } else { 1 };
+    }
+    if reader.flag("NRPreUpscale", &mut flag) {
+        settings.stage = if flag { 1 } else { 2 };
+    }
+    reader.choice("NRPasses", &mut settings.passes, 1, 10);
+    if reader.read > 0 {
+        found.push(FoundMod {
+            name: "RenoDX DLSS5".to_string(),
+            settings: sanitize(settings),
+        });
+    }
+}
+
+fn read_optiscaler_nr(values: &[ModIniValue], found: &mut Vec<FoundMod>) {
+    if !values.iter().any(|value| value.section.eq_ignore_ascii_case("DlssNr")) {
+        return;
+    }
+    let mut settings = Settings::default();
+    let mut reader = ModIniReader::new(values, "DlssNr");
+    reader.choice("Preset", &mut settings.preset, 0, 2);
+    reader.choice("Style", &mut settings.model, 0, 2);
+    reader.real("Intensity", &mut settings.intensity, 1.0);
+    reader.real("LocalStructure", &mut settings.structure, 1.0);
+    reader.real("LocalTone", &mut settings.tone, 1.0);
+    reader.real("SkinStructure", &mut settings.character, 1.0);
+    reader.flag("AutoMask", &mut settings.character_mask);
+    reader.choice("Passes", &mut settings.passes, 1, 3);
+    reader.real("TransferStrength", &mut settings.blend, 1.0);
+    reader.real("ColourStrength", &mut settings.color, 1.0);
+    reader.real("HaloSuppression", &mut settings.halo_dark, 1.0);
+    reader.real("HaloBrightSuppression", &mut settings.halo_bright, 1.0);
+    reader.choice("HaloRadius", &mut settings.halo_radius, 1, 4);
+    reader.real("WorkingScale", &mut settings.scale, 100.0);
+    let mut transfer = 0;
+    if reader.choice("Transfer", &mut transfer, 0, 5) && transfer == 5 {
+        settings.upsample = 3;
+    }
+    let turned_on = mod_value(values, "DlssNr", "Enabled")
+        .and_then(parse_mod_flag)
+        .unwrap_or(false);
+    if reader.read == 0 && !turned_on {
+        return;
+    }
+    let mut before = true;
+    let mut finished = false;
+    reader.flag("RunBeforeSR", &mut before);
+    reader.flag("FinishedPicture", &mut finished);
+    settings.stage = if finished { 3 } else if before { 1 } else { 2 };
+    if settings.passes >= 2 {
+        settings.later_custom = true;
+        settings.later_model = settings.model;
+        settings.later_intensity = settings.intensity;
+        settings.later_structure = settings.structure;
+        settings.later_tone = 0.0;
+        settings.later_character = settings.character;
+        reader.choice("Pass2Style", &mut settings.later_model, 0, 2);
+        reader.real("Pass2Intensity", &mut settings.later_intensity, 1.0);
+        reader.real("Pass2LocalStructure", &mut settings.later_structure, 1.0);
+        reader.real("Pass2LocalTone", &mut settings.later_tone, 1.0);
+        reader.real("Pass2SkinStructure", &mut settings.later_character, 1.0);
+    }
+    found.push(FoundMod {
+        name: "OptiScaler NR".to_string(),
+        settings: sanitize(settings),
+    });
+}
+
+fn decode_mod_ini(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+fn mod_look(settings: &Settings) -> String {
+    encode(settings, "")
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ModImportResult {
+    pub added: Vec<String>,
+    pub skipped: usize,
+    pub full: bool,
+}
+
+pub fn import_from_mods(game_data_dir: &Path, game_dir: &Path) -> Result<ModImportResult, String> {
+    let mut found = Vec::new();
+    let read_ini = |name: &str, handle: &mut dyn FnMut(&[ModIniValue])| {
+        let path = game_dir.join(name);
+        if let Ok(bytes) = std::fs::read(path) {
+            let text = decode_mod_ini(&bytes);
+            let values = parse_mod_ini(&text);
+            handle(&values);
+        }
+    };
+    read_ini("ReShade.ini", &mut |values| {
+        read_renodx_dlss(values, &mut found);
+        read_renodx_dlss5(values, &mut found);
+    });
+    read_ini("OptiScaler.ini", &mut |values| read_optiscaler_nr(values, &mut found));
+
+    let mut entries = load_store(game_data_dir)?;
+    let mut added = Vec::new();
+    let mut skipped = 0;
+    let mut full = false;
+    for source in found {
+        let look = mod_look(&source.settings);
+        let exists = entries.iter().any(|entry| {
+            entry.preset.as_ref().is_some_and(|preset| mod_look(&preset.settings) == look)
+        });
+        if exists {
+            skipped += 1;
+            continue;
+        }
+        if readable_count(&entries) >= MAX_PRESETS {
+            full = true;
+            skipped += 1;
+            continue;
+        }
+        let name = unique_name(&entries, &source.name);
+        let code = encode(&source.settings, &name);
+        entries.push(Entry {
+            preset: Some(Preset {
+                name: name.clone(),
+                code,
+                settings: source.settings,
+                skipped: 0,
+            }),
+            raw: Vec::new(),
+        });
+        added.push(name);
+    }
+    if !added.is_empty() {
+        save_store(game_data_dir, &entries)?;
+    }
+    Ok(ModImportResult { added, skipped, full })
+}
+
+pub fn use_preset(game_data_dir: &Path, name: &str) -> Result<PresetInfo, String> {
+    let entries = load_store(game_data_dir)?;
+    let index = find_name(&entries, name).ok_or_else(|| format!("no preset named \"{name}\""))?;
+    let preset = entries[index].preset.as_ref().ok_or_else(|| format!("no preset named \"{name}\""))?;
+    let applied = apply(&current_settings(game_data_dir), &preset.settings);
+    update_control(game_data_dir, |map| applied.into_map(map))?;
+    Ok(PresetInfo {
+        name: preset.name.clone(),
+        code: preset.code.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1237,5 +1564,202 @@ mod tests {
         assert!(save_preset(&game, "one more").is_err());
         assert!(import(&game, &encode(&Settings::default(), "x")).is_err());
         let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn reads_and_deduplicates_presets_from_other_mods() {
+        let game = scratch("mods");
+        let data = scratch("mods-data");
+        let reshade = "\u{feff}; saved by other add-ons\r\n\
+            [RENODX-DLSS-preset1]\r\n\
+            DirectNeuralRenderingIntensity=0.5\r\n\
+            DirectNeuralRenderingStyle=2\r\n\
+            DirectNeuralRenderingLocalStructureStrength=1.5\r\n\
+            DirectNeuralRenderingLocalToneStrength=1.25\r\n\
+            DirectNeuralRenderingAutoMask=0\r\n\
+            DirectNeuralRenderingSkinStructureStrength=0.75\r\n\
+            DirectNeuralRenderingProcessingScale=75\r\n\
+            DirectNeuralRenderingPassCount=3\r\n\
+            DirectNeuralRenderingBlockHudless=0\r\n\
+            DirectNeuralRenderingExposure=1.25\r\n\
+            DirectNeuralRenderingUpsampleFilter=9\r\n\
+            [RENODX-DLSS-preset3]\r\n\
+            DirectNeuralRenderingStyle=1\r\n\
+            [renodx-dlss]\r\n\
+            DirectNeuralRenderingHookStage=2\r\n\
+            DirectNeuralRenderingEncoding=4\r\n\
+            DirectNeuralRenderingDiffuseWhiteNits=203\r\n\
+            DirectNeuralRenderingDiffuseWhiteOverride=true\r\n\
+            [RenoDX.DLSS5]\r\n\
+            NRPreset=2\r\n\
+            NRStyle=1\r\n\
+            NRIntensity=0.6\r\n\
+            NRLocalStructure=1.4\r\n\
+            NRLocalTone=1.1\r\n\
+            NRSkinStructure=0.5\r\n\
+            NRAutoMask=false\r\n\
+            NRUICorrection=true\r\n\
+            NRPreUpscale=false\r\n\
+            NRPasses=4\r\n";
+        let optiscaler = "[DlssNr]\n\
+            Style=1\n\
+            Intensity=0.7\n\
+            LocalStructure=1.2\n\
+            LocalTone=0.8\n\
+            SkinStructure=0.4\n\
+            AutoMask=0\n\
+            Passes=3\n\
+            TransferStrength=0.9\n\
+            ColourStrength=1.1\n\
+            HaloSuppression=0.2\n\
+            HaloBrightSuppression=0.3\n\
+            HaloRadius=3\n\
+            WorkingScale=0.75\n\
+            Transfer=5\n\
+            Enabled=1\n\
+            RunBeforeSR=0\n\
+            FinishedPicture=0\n\
+            Pass2Style=2\n\
+            Pass2Intensity=0.25\n\
+            Pass2LocalStructure=1.7\n\
+            Pass2LocalTone=0.9\n\
+            Pass2SkinStructure=0.35\n";
+        std::fs::write(game.join("ReShade.ini"), reshade).unwrap();
+        std::fs::write(game.join("OptiScaler.ini"), optiscaler).unwrap();
+
+        let report = import_from_mods(&data, &game).unwrap();
+        assert_eq!(report.added, vec!["RenoDX DLSS #1", "RenoDX DLSS #3", "RenoDX DLSS5", "OptiScaler NR"]);
+        assert_eq!(report.skipped, 0);
+        assert!(!report.full);
+        let entries = load_store(&data).unwrap();
+        let close = |left: f32, right: f32| (left - right).abs() < 0.001;
+        let look = |name: &str| {
+            let index = find_name(&entries, name).unwrap();
+            entries[index].preset.as_ref().unwrap().settings.clone()
+        };
+        let first = look("RenoDX DLSS #1");
+        assert_eq!(first.intensity, 0.5);
+        assert_eq!(first.model, 2);
+        assert_eq!(first.structure, 1.5);
+        assert_eq!(first.tone, 1.25);
+        assert!(!first.character_mask);
+        assert_eq!(first.character, 0.75);
+        assert_eq!(first.scale, 75.0);
+        assert_eq!(first.passes, 3);
+        assert!(!first.block_hudless);
+        assert_eq!(first.exposure, 1.25);
+        assert_eq!(first.upsample, 0, "a choice RenoDX does not offer stays at the baseline");
+        assert_eq!(first.stage, 2);
+        assert_eq!(first.encoding, 4);
+        assert_eq!(first.diffuse_white, 203.0);
+        assert!(first.diffuse_white_override);
+
+        let third = look("RenoDX DLSS #3");
+        assert_eq!(third.model, 1);
+        assert_eq!(third.stage, 2);
+        assert_eq!(third.passes, 1);
+
+        let reno = look("RenoDX DLSS5");
+        assert_eq!(reno.preset, 2);
+        assert_eq!(reno.model, 1);
+        assert!(close(reno.intensity, 0.6));
+        assert!(close(reno.structure, 1.4));
+        assert!(close(reno.tone, 1.1));
+        assert_eq!(reno.character, 0.5);
+        assert!(!reno.character_mask);
+        assert_eq!(reno.ui_correction, 2);
+        assert_eq!(reno.stage, 2);
+        assert_eq!(reno.passes, 4);
+
+        let opti = look("OptiScaler NR");
+        assert_eq!(opti.model, 1);
+        assert!(close(opti.intensity, 0.7));
+        assert!(close(opti.blend, 0.9));
+        assert!(close(opti.color, 1.1));
+        assert!(close(opti.halo_dark, 0.2));
+        assert!(close(opti.halo_bright, 0.3));
+        assert_eq!(opti.halo_radius, 3);
+        assert_eq!(opti.scale, 75.0);
+        assert_eq!(opti.upsample, 3);
+        assert_eq!(opti.stage, 2);
+        assert!(opti.later_custom);
+        assert_eq!(opti.later_model, 2);
+        assert!(close(opti.later_intensity, 0.25));
+        assert!(close(opti.later_structure, 1.7));
+        assert!(close(opti.later_tone, 0.9));
+        assert!(close(opti.later_character, 0.35));
+
+        let again = import_from_mods(&data, &game).unwrap();
+        assert!(again.added.is_empty());
+        assert_eq!(again.skipped, 4);
+        assert_eq!(presets(&data).unwrap().len(), 4);
+        let _ = std::fs::remove_dir_all(&game);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn names_a_single_renodx_slot_and_ignores_an_untouched_optiscaler_section() {
+        let game = scratch("mods-single");
+        let data = scratch("mods-single-data");
+        std::fs::write(
+            game.join("ReShade.ini"),
+            "\u{feff}[renodx-dlss-preset1]\nDirectNeuralRenderingIntensity=0.8\n",
+        )
+        .unwrap();
+        std::fs::write(
+            game.join("OptiScaler.ini"),
+            "[DlssNr]\nPreset=auto\nStyle=auto\nIntensity=auto\n",
+        )
+        .unwrap();
+        let report = import_from_mods(&data, &game).unwrap();
+        assert_eq!(report.added, vec!["RenoDX DLSS"]);
+
+        let data2 = scratch("mods-auto-only");
+        std::fs::write(
+            game.join("ReShade.ini"),
+            "[RENODX-DLSS-preset2]\nDirectNeuralRenderingIntensity=auto\n",
+        )
+        .unwrap();
+        let report = import_from_mods(&data2, &game).unwrap();
+        assert!(report.added.is_empty());
+        assert_eq!(report.skipped, 0);
+        let _ = std::fs::remove_dir_all(&game);
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&data2);
+    }
+
+    #[test]
+    fn using_a_saved_preset_enables_dlss5_and_keeps_the_current_compare_view() {
+        let game = scratch("use");
+        let data = scratch("use-data");
+        std::fs::write(
+            game.join("OptiScaler.ini"),
+            "[DlssNr]\nStyle=1\nIntensity=0.7\nPasses=2\nHaloSuppression=0.2\nHaloBrightSuppression=0.3\nWorkingScale=0.75\nFinishedPicture=1\nEnabled=1\n",
+        )
+        .unwrap();
+        import_from_mods(&data, &game).unwrap();
+        std::fs::write(
+            data.join(CONTROL_FILE),
+            r#"{"multiplier":3,"dlss5":false,"dlss5OverallIntensity":0.1,"dlss5DebugView":2,"dlss5CompareSplitView":true,"unknownKey":7}"#,
+        )
+        .unwrap();
+        let used = use_preset(&data, "optiscaler nr").unwrap();
+        assert_eq!(used.name, "OptiScaler NR");
+        let control: Value = serde_json::from_str(&std::fs::read_to_string(data.join(CONTROL_FILE)).unwrap()).unwrap();
+        assert_eq!(control["dlss5"], true);
+        assert_eq!(control["dlss5Model"], 1);
+        assert!((control["dlss5OverallIntensity"].as_f64().unwrap() - 0.7).abs() < 0.001);
+        assert_eq!(control["dlss5PassCount"], 2);
+        assert_eq!(control["dlss5ResolutionScale"].as_f64(), Some(75.0));
+        assert_eq!(control["dlss5HookStage"], 3, "Finished picture runs at presentation");
+        assert!((control["dlss5HaloDark"].as_f64().unwrap() - 0.2).abs() < 0.001);
+        assert!((control["dlss5HaloBright"].as_f64().unwrap() - 0.3).abs() < 0.001);
+        assert_eq!(control["dlss5DebugView"], 2, "the current inspect choice stays");
+        assert_eq!(control["dlss5CompareSplitView"], true, "the compare view stays");
+        assert_eq!(control["multiplier"], 3);
+        assert_eq!(control["unknownKey"], 7);
+        assert!(use_preset(&data, "missing").is_err());
+        let _ = std::fs::remove_dir_all(&game);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
