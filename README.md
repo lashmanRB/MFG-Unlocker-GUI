@@ -1,7 +1,8 @@
 # MFG Unlocker GUI
 
-A Windows front end for [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker), the mod that
-unlocks DLSS Multi Frame Generation in games and adds controls the game itself never exposes.
+A Windows front end for [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) v1.8, the mod
+that adds DLSS Multi Frame Generation, DLSS and DLAA to games, including 64-bit DirectX 11 and 12
+games that never shipped DLSS.
 
 The mod is a proxy DLL: you rename it, copy it beside the game executable and edit a JSON file to
 change a preset. This app does that part. It scans Steam, decides which of your games the mod can
@@ -17,15 +18,18 @@ from the mod's releases and checks the published SHA-256 before copying anything
   games that are actually installed, not the ones that are only in your account.
 - Picks the executable the mod should sit next to. This matters: the mod's files live beside the game
   binary, so an Unreal game ends up in `Binaries\Win64`, not in the game root.
-- Checks whether a game can take the mod by looking for the DLLs the mod hooks, and cross checks
-  NVIDIA's published per-title list on top of that.
+- Checks for existing DLSS and Streamline files, reads the executable's bitness and renderer
+  names, and separates games with a DLSS Frame Generation integration from 64-bit DirectX 11 or
+  12 games the v1.8 scene feed can serve. NVIDIA's published per-title list is shown beside both.
 - Carries curated community notes per game, matched by Steam app id: the tweaks and traps other
   players reported for that title, each with a link to its source, plus a shortcut to the mod's
   compatibility issue list.
 - Installs the mod DLL under a proxy name that is free in that folder, takes care of the Bink route
   when a game links Bink video, and refuses to overwrite anything the game ships.
-- Undoes an install completely: removes the DLL, gives the game's own Bink DLL its name back, and
-  restores the mod build that was replaced.
+- Installs the optional `RTXMFG-Streamline` runtime from the v1.8 download for RTX games without
+  DLSS, and records it as part of that install.
+- Undoes an install completely: removes the DLL, gives the game's own Bink DLL its name back,
+  removes a runtime the app added, and restores the mod build that was replaced.
 - Checks the mod's releases on startup, downloads a new build, and moves every installed game to it.
   An **Update all** button in the top bar does the same on demand for every game the app has already
   modded, with the count and the target build in its tooltip.
@@ -34,12 +38,13 @@ from the mod's releases and checks the published SHA-256 before copying anything
   to the releases page.
 - One **Refresh** button in the top bar pulls everything again in one go: the mod release, the app
   itself, NVIDIA's per-title list, cover art and the game list.
-- Edits all of the mod's settings from outside the game: mode, multiplier, dynamic target, the three
-  preset families, V-Sync, the Reflex FPS cap, menu language and key, and the two compatibility
-  switches. Since mod v1.7.1 also the keybinds, the latency readout and probe, the write-log switch,
-  XeMFG standalone, and the DLSS 5 look with its share codes.
-- Reads the mod's live status file and runtime logs, which is how you find out whether the mod
-  actually attached inside a game.
+- Edits the mod's settings from outside the game: frame-generation mode with Off or a fixed
+  multiplier, Dynamic's maximum multiplier, DLSS and DLSS-G presets, pacing, menu and keybinds,
+  XeMFG standalone including Block Hudless, and Scene feed controls for DLSS without a game
+  integration.
+- Reads the mod's status file and logs from its `MFG-Unlocker` folder. Diagnostics includes the
+  running dynamic multiplier, the applied dynamic ceiling, detected game engine and renderer, and
+  XeMFG state when the mod reports it.
 - Keeps everything in one folder next to its own exe: no installer, no AppData, no registry writes.
 - Remembers its window position and size, and has a UI zoom control for small monitors.
 
@@ -111,8 +116,12 @@ if the folder is renamed or removed.
 
 ## Compatibility
 
-Two independent checks are shown side by side. Neither is a guarantee, and both are one glance away
-from the real answer, which is the status file after a launch.
+The app looks for a native DLSS Frame Generation integration first. When one is present it reports
+the existing hook path. When one is absent, v1.8 adds the **scene feed**: MFG Unlocker finds the
+game's depth, motion vectors and camera while it draws, then feeds DLSS, DLAA and Frame Generation
+or XeMFG. That works in 64-bit DirectX 11 and DirectX 12 games across Unity, Unreal Engine and
+other engines, without a per-game profile. The compatibility chips are still a guide, not a
+promise. The runtime status and log after a launch are the real answer.
 
 ### The files the mod hooks
 
@@ -124,15 +133,45 @@ The scan looks in the folder of the chosen executable, its parent and its grandp
 | `nvngx_dlssg.dll` or `sl.dlss_g.dll` | the game ships DLSS Frame Generation |
 | `sl.interposer.dll` or `sl.common.dll` | the game ships NVIDIA Streamline |
 | `nvngx_dlss.dll` | DLSS Super Resolution only, no frame generation |
-| `vulkan-1.dll` | a Vulkan runtime, where DirectX proxy names may not be loaded |
+| `vulkan-1.dll` | a Vulkan runtime is present; the scene feed itself needs DirectX 11 or 12 |
 | `OptiScaler.ini` or `OptiScaler.dll` | OptiScaler is installed here, which changes the install route |
 
-Frame generation plus Streamline reads as **hooks found**. Frame generation alone reads as **likely**,
-because the mod can often attach to a statically linked integration too. Streamline without frame
-generation, or DLSS Super Resolution on its own, reads as **no FG hooks**, and nothing found at all
-reads as **unknown**. The chips name what the scan found on disk, not what the game's own menu will
-offer: a game can ship the files and still hide Frame Generation until it runs on DirectX 12. Hover
-a chip for the exact reading.
+Frame generation plus Streamline reads as **hooks found**. Frame generation alone reads as
+**likely**, because the mod can often attach to a statically linked integration too. Files on disk
+are not the only route any more.
+
+For a game without DLSS Frame Generation files, the app reads the executable's PE machine field
+(32-bit or 64-bit) and looks for DirectX 11 or 12 renderer names in the executable and, for Unity
+games, in `UnityPlayer.dll` and `GameAssembly.dll`. A 64-bit game with DirectX 11 or 12 reads as
+**scene feed**. A 64-bit game whose renderer cannot be identified reads as **check DX11/12** and is
+still offered: it may be a scene-feed game. A 32-bit executable, a DirectX 9 or 10 game, or a
+Vulkan-only game is labelled with the reason it does not fit the scene feed. All chips have the
+full explanation on hover, and the scene feed block in Overview shows the detected target and
+runtime.
+
+The **Compatible** filter includes native frame-generation hooks and scene-feed targets. The
+**No DLSS** filter lists only games using the new scene-feed path. A game need not ship a single
+DLSS DLL to be worth installing now.
+
+### Scene feed setup
+
+On an RTX 20, 30, 40 or 50 card, a game without DLSS needs the `RTXMFG-Streamline` folder from the
+v1.8 download, holding `sl.interposer.dll` and its licences. The app extracts that folder from the
+verified archive along with `MFGUnlocker.dll`. For a recommended RTX scene-feed game, **Include
+Streamline runtime** is ticked in the install card by default. It copies `RTXMFG-Streamline` beside
+the proxy DLL. The checkbox is a choice; untick it to install only the proxy. Undo removes the
+runtime only when this app installed and recorded it. A runtime that was already in the game
+folder is left alone.
+
+AMD and Intel cards do not use DLSS through the scene feed. XeMFG standalone is in the XeMFG
+settings and needs Intel's `libxess_fg.dll` and `libxell.dll` in `RTXMFG-XeSS` beside the mod; the
+app does not supply those files. OptiScaler's FSR, XeSS and DLSS inputs remain OptiScaler's setup
+and are not installed by this app.
+
+In-game status and log files now live under `MFG-Unlocker` beside the executable. The mod creates
+that folder on its first v1.8 launch and moves files from older versions into it. The app reads and
+writes there as soon as the folder exists; before that it uses the files beside the executable,
+which the mod will move. Existing settings carry over.
 
 ### NVIDIA's list
 
@@ -151,7 +190,7 @@ the game list.
 
 When the probe finds no frame generation files but NVIDIA does list the title, the state becomes
 **likely** and a note says so: the plug-in probably comes from the NVIDIA app rather than the game
-folder. That case is common and it is why the list is worth having.
+folder. That is the native DLSS route. A title with no NVIDIA entry can still use the scene feed.
 
 ## Community notes
 
@@ -216,10 +255,12 @@ replaced build, so undo still works per game. A rescan also rechecks the cached 
 
 ## Settings
 
-Settings are written to `RTXMFG-Universal.json` (the mod's authoritative control file) and
-`RTX40MFG-UI.ini` (menu preferences). Keys the app does not own, such as `xessModel` and
-`optiScalerUi`, are preserved. Saves are atomic, with an in-place fallback when the game holds the
-file open.
+For a mod v1.8 install, settings are written to `MFG-Unlocker\RTXMFG-Universal.json` (the mod's
+authoritative control file) and `MFG-Unlocker\RTX40MFG-UI.ini` (menu preferences). If that folder
+does not exist yet, the app uses the legacy files beside the executable and the mod moves them on
+first launch. Once `MFG-Unlocker` exists, it is always the folder used, even if old files remain
+outside it. Keys the app does not own are preserved. Saves are atomic, with an in-place fallback
+when the game holds the file open.
 
 For a first install there is **Guided setup**: one setting per screen, with what it does, what most
 people want and a one click way to take the recommended values. It opens on its own after installing
@@ -233,14 +274,15 @@ settings, for reference.
 | Setting | Values | What it changes |
 | --- | --- | --- |
 | Mode | Follow game, Fixed, Dynamic | Follow keeps the game's own requested multiplier, Fixed holds one value, Dynamic chases a target frame rate |
-| Multiplier | 2x to 6x | Generated frames per real frame, clamped at runtime by the provider and NVIDIA's per-title ceiling |
+| Multiplier | Off (1x), 2x to 6x | Fixed count of generated frames per real frame. Off is useful for DLSS Super Resolution or DLAA without generated frames, and now applies to DLSS Frame Generation on every GPU as well as XeMFG |
 | Dynamic target | lock to refresh rate, or 30 to 1000 FPS | Only used in Dynamic mode; the lock option writes 0 to the control file |
+| Dynamic maximum | Driver default, Up to 2x to 6x | Caps NVIDIA Dynamic MFG. Driver default leaves the NVIDIA app's limit in charge; the mod applies a change while the game runs |
 | DLSS-G preset | Game / driver, A, B, C | C needs DLSS-G 310.9.16 or newer; applies live in DirectX 12 games, a Vulkan game needs a restart |
 | V-Sync | Game / driver, Off, On | Off presents the game's frames without V-Sync; NVIDIA Control Panel settings still win |
 | Reflex FPS limit | 0 to 1000 | 0 leaves the game's own limiter alone; unavailable while Dynamic is selected |
 | Super Resolution preset | Game / driver, J, K, L, M | Switches live in DirectX 12 games without OptiScaler. K is the transformer model with the best image quality, J is the same model with a little less ghosting and more flicker, L and M are the newer presets meant for Ultra Performance and Performance |
 | Ray Reconstruction preset | Game / driver, D, E, F | D is the first transformer model, E the newer one that games with a depth of field guide need, F is the second generation model (RR2) and needs NVIDIA driver 580 or newer |
-| Language | Auto, English, Chinese, Ukrainian, Italian, Swedish, Turkish, Vietnamese | Menu language only, diagnostics stay in English |
+| Language | Auto, English, Chinese, Ukrainian, Italian, Swedish, Turkish, Vietnamese, Spanish, Korean | Menu language only, diagnostics stay in English |
 | Menu key | any single key | Stored as a Windows virtual key code; empty keeps the mod's default, Backspace |
 | Pinned FPS | on, off | Small real and generated FPS readout in the corner while the menu is closed |
 | Layout scale | number | Menu scale override, empty means the default |
@@ -249,8 +291,9 @@ settings, for reference.
 | Interval logging | on, off | Extra per-frame timing lines in the runtime log |
 | Generated-only debug | on, off | Mod debugging switch, leave off |
 
-Saved settings apply the next time the game starts. The presets are the exception: the mod can swap
-them while a DirectX 12 game runs.
+Saved settings apply the next time the game starts unless the mod says a control is read live.
+The app sets the v1.8 V-Sync chosen marker with a save, so an explicit Game / driver choice is
+kept instead of being treated as an old default on a chain the mod adds.
 
 The v1.7.1 surfaces sit in the same form. **Keybinds** binds the mod's fifteen actions (multiplier
 up and down, mode switches, the FPS readout, the preset cycle) with Ctrl/Shift/Alt combinations or
@@ -260,57 +303,109 @@ switch and the latency probe csv, and **Compatibility** the OptiScaler menu owne
 menus, this menu, or the OptiScaler tab only). **XeMFG** carries the experimental standalone block:
 frame count, dynamic target, rounding, flip queue, pacing and the route choice. Auto runs behind
 the game's own DLSS Frame Generation in DirectX 12, where the frame count is fixed; takeover always
-takes the swap chain over. It needs Intel's XeSS runtime in `RTXMFG-XeSS` beside the mod; the app
-does not ship it.
+takes the swap chain over. **Block HUD-less image** makes DirectX 12 XeMFG ignore the game's
+HUD-less picture on both routes, which can stop menus and the cursor moving at the base frame rate.
+It needs Intel's XeSS runtime in `RTXMFG-XeSS` beside the mod; the app does not ship it.
+
+### Scene feed settings
+
+The **Scene feed** section is for games that do not ship DLSS. It is read from and written to the
+`[SceneFeed]` section of the preferences file. **Scene feed** is the master switch; changes to it
+take effect after restarting the game. `Enabled`, `Dlss`, `Jitter`, `DlssMode`, `MipBias`,
+`OptiDlssMode`, `OptiUpscaleOnly`, `LayerView`, `LayerViewOpacity`, `LayerViewHudless`,
+`GameMotionBlur` and `GameTaa` are exposed.
+
+| Setting | Values | What it changes |
+| --- | --- | --- |
+| Scene feed | on, off | Enables scene capture and the DLSS or XeMFG integration in games without a native integration |
+| DLSS Super Resolution / DLAA | on, off | Runs the scene feed's DLSS on the finished frame |
+| Sub-pixel jitter | on, off | Moves the game's viewport by a fraction of a pixel while DLSS runs; turn off if the picture shakes |
+| DLSS quality | Game's resolution, DLAA, Quality, Balanced, Performance, Ultra Performance | Native DLAA or upscaling from a smaller render. Some games keep their own resolution control |
+| Texture mip bias | Auto, Sharp, Off, -0.50 to -3.00 | Keeps textures sharp at the output size, adds detail with more shimmer, or sets a fixed bias while DLSS upscales |
+| Layer view | Off, Depth, Motion vectors, Vector check, Depth, vectors and picture | Draws what the frame generator receives, over the frame, for diagnosing a bad picture |
+| Layer view opacity | 10% to 100% | Opacity of the diagnostic view over the frame |
+| Keep layer view out of generated frames | on, off | Keeps the diagnostic view still in generated frames |
+| OptiScaler DLSS quality | Auto, DLAA, Quality, Balanced, Performance, Ultra Performance | Auto follows OptiScaler's own ratio and overrides; a fixed value applies to this feed |
+| OptiScaler upscaling only | on, off | Sends the feed to OptiScaler's upscaler without frame generation; set it before launch |
+| Keep game motion blur | on, off | Off leaves out the game's motion blur while the feed runs |
+| Keep game temporal anti-aliasing | on, off | Off skips the game's own temporal anti-aliasing while the feed's DLSS runs |
+
+The Scene feed settings use the v1.8 preference names. `RTXMFG-XeSS` and OptiScaler itself are
+still set up separately.
 
 **DLSS 5** appears once `nvngx_dlssnr.dll` is found beside the executable: the hook stage, model,
 the look strengths, resolution scale, half rate and pass count, plus the preset store. Presets are
-the mod's `DLSS5-` share codes, one per line in `RTXMFG-Dlss5Presets.txt` beside the game; the tab
-saves, imports, exports and deletes them, and a paste of chat text around a code works. The advanced
-pass, blend and halo keys stay in the mod's own menu.
+the mod's `DLSS5-` share codes, one per line in `RTXMFG-Dlss5Presets.txt` in the `MFG-Unlocker`
+folder. The tab saves, imports, exports, uses and deletes them, and a paste of chat text around a
+code works. **Use** applies the saved look and turns DLSS 5 on while keeping the current compare
+and inspect choices; save or revert unsaved edits before using another preset.
+
+**From mods** reads the looks other DLSS 5 mods saved beside the game executable. From
+`ReShade.ini` it reads the RenoDX DLSS slots `[RENODX-DLSS-preset1]` to `[RENODX-DLSS-preset3]`
+with their shared `[RENODX-DLSS]` settings, and the flat `[RenoDX.DLSS5]` settings. From
+`OptiScaler.ini` it reads `[DlssNr]`, including the stage, transfer and halo controls, working
+scale and second-pass settings. Each look joins the preset list as **RenoDX DLSS** (or
+**RenoDX DLSS #1**, `#3` and so on when several slots are saved), **RenoDX DLSS5**, or
+**OptiScaler NR**. A look already saved under any name is skipped, and an OptiScaler section that
+still has only its `auto` defaults is not treated as a saved look. The other mods' files are only
+read. Imported presets can carry the advanced pass, blend and halo values, which can be used and
+shared as codes but stay editable only in the mod's own menu.
 
 ## Diagnostics
 
 ![Diagnostics](docs/diagnostics.png)
 
-The Live status block reads `RTXMFG-Universal.status.json`, which the mod rewrites while a game runs,
-and refreshes every two seconds while the tab is open:
+The Live status block reads `RTXMFG-Universal.status.json` from `MFG-Unlocker` when it exists, or
+from beside the executable before the first v1.8 launch. The mod rewrites it while a game runs, and
+the app refreshes every two seconds while the tab is open:
 
 | Field | Meaning |
 | --- | --- |
-| Applied multiplier | what the running Frame Generation pipeline ended up with, and whether it matches the saved request |
+| Applied multiplier | what the running Frame Generation pipeline ended up with, and whether it matches the saved request. While Dynamic is active the app shows the running dynamic multiplier when the status reports one |
 | Dynamic | whether the mod is chasing a target frame rate right now |
 | Safe maximum | the smallest of the provider's compiled capacity and NVIDIA's per-title ceiling |
+| Dynamic maximum | Driver default or the saved Up to limit, the runtime ceiling when known, and a restart warning when a live change did not reach the plug-in |
 | Protocol | the status file version the mod writes |
 | Real FPS, generated FPS | measured rates; a wide gap is the point of MFG |
 | Patch route | `dx12` or `vulkan`, whichever pipeline the mod hooked |
 | NVIDIA profile | the profile NVAPI resolved for the running executable |
 
 The Runtime block is the "did it actually attach" answer: hook bridge loaded, the game's frame
-generation state, whether the mod applied its request, the graphics API, GPU family, NVIDIA tier and
-the Streamline `setOptions` result code (0 is accepted).
+generation state, whether the mod applied its request, the graphics API, GPU family, NVIDIA tier,
+the Streamline `setOptions` result code (0 is accepted) and the status protocol. It also shows the
+game engine and renderer the mod discovered, scene-feed state when the status carries it, XeMFG
+when active, and which other mod owns DLSS 5 if another add-on is already rendering it.
 
 When the mod's latency monitor is running, a **Latency** block shows mean, p99, real, game, frame
 generation and display latency in milliseconds, with the monitor state and the snapshot age. The
 mod writes the status file on state changes and every 30 seconds since v1.7.1, so the heartbeat
 bands follow that cadence instead of calling an idle running game dead.
 
-The Logs block lists every `RTXMFG-*.log` in the mod folder, newest first. Each launch keeps the
-previous runtime log as `.previous.log`, so a crash can be compared against the run before it. Logs
-land beside the game executable, or in `%TEMP%` when the game folder is read only.
+The Logs block lists every `RTXMFG-*.log` in the active mod data folder, newest first. Each launch
+keeps the previous runtime log as `.previous.log`, so a crash can be compared against the run
+before it. Logs land in `MFG-Unlocker`, beside the executable for older builds, or in `%TEMP%` when
+the game folder is read only.
 
 ## Files and folders
 
-Next to the game executable that you selected:
+Beside the game executable that you selected:
 
 | File | Who owns it |
 | --- | --- |
 | the proxy DLL you picked | this app copies and removes it |
 | `<name>Hooked.dll` | only on the Bink route: the game's own DLL, renamed, restored on undo |
-| `RTXMFG-Universal.json` | the mod reads it at startup; this app edits it |
-| `RTX40MFG-UI.ini` | menu preferences; this app edits the keys it exposes |
-| `RTXMFG-Universal.status.json` | written by the mod while a game runs; this app only reads it |
-| `RTXMFG-*.log` | written by the mod; this app only reads it |
+| `RTXMFG-Streamline\` | optional runtime copied from the mod download; contains `sl.interposer.dll` and its licence files |
+| `RTXMFG-XeSS\` | Intel runtime you provide for standalone XeMFG; the app does not add or remove it |
+| `MFG-Unlocker\` | mod v1.8's data folder: settings, status, logs and DLSS 5 presets. Keep it to retain settings after removing the mod |
+| `MFG-Unlocker\RTXMFG-Universal.json` | the mod reads it at startup; this app edits it |
+| `MFG-Unlocker\RTX40MFG-UI.ini` | menu and scene feed preferences; this app edits the keys it exposes |
+| `MFG-Unlocker\RTXMFG-Universal.status.json` | written by the mod while a game runs; this app only reads it |
+| `MFG-Unlocker\RTXMFG-*.log` | written by the mod; this app only reads it |
+| `MFG-Unlocker\RTXMFG-Dlss5Presets.txt` | saved DLSS 5 share codes; this app edits it through the preset controls |
+
+On builds before v1.8 the data files sat directly beside the executable. The first v1.8 launch
+moves them into `MFG-Unlocker`. The app looks there first and falls back to the old location until
+that folder exists.
 
 Next to this app's own executable:
 
@@ -323,7 +418,7 @@ Next to this app's own executable:
 | `data\nvidia-overrides.json` | NVIDIA's per-title list, refreshed weekly |
 | `data\steam-covers.json` | cover art URLs resolved from Steam's store API, refreshed monthly |
 | `data\update\` | a downloaded app update, staged there before it is swapped in |
-| `data\webview\` | the WebView2 profile, which also holds the UI zoom level |
+| `data\ui.json` | the UI zoom level |
 
 While an update replaces the app, the previous build briefly sits beside it as
 `mfg-unlocker-gui.exe.old`. The new build deletes it on its first start.
@@ -337,39 +432,50 @@ means deleting the exe and its data folder, after undoing the mod from each game
 
 ## Requirements
 
-- Windows 10 or 11 with the WebView2 runtime, which current Windows already has
+- Windows 10 or 11
 - For DLSS MFG: an RTX 20, 30, 40 or 50 card. RTX 20 and RTX 30 are experimental in the mod itself
-- The game needs a Streamline Frame Generation integration, or one supplied by the NVIDIA app. The
-  mod's README and the app's community notes carry the per-game caveats
+- Native frame generation needs a Streamline DLSS Frame Generation integration, or one supplied by
+  the NVIDIA app. The mod's README and the app's community notes carry the per-game caveats
+- The scene feed needs a 64-bit DirectX 11 or DirectX 12 game and works without a DLSS
+  integration. RTX cards also need the optional `RTXMFG-Streamline` runtime from the v1.8 ZIP.
+  Vulkan, DirectX 9 and 32-bit games are not supported by the scene feed
 - XeSS MFG through OptiScaler works on NVIDIA, AMD and Intel cards, but that route is set up in
-  OptiScaler, not here
+  OptiScaler, not here. Standalone XeMFG needs the Intel runtime files under `RTXMFG-XeSS`
 
 ## Build from source
 
-Node 20 or newer with pnpm, Rust 1.82 or newer with the `x86_64-pc-windows-msvc` target, and the
-Visual Studio C++ build tools for the linker.
+Rust 1.82 or newer with the `x86_64-pc-windows-msvc` target, and the Visual Studio C++ build tools
+for the linker. No Node runtime, browser, WebView or installer is involved.
 
 ```text
-pnpm install
-pnpm tauri dev      # development, opens the app window
-pnpm tauri build    # release build, the exe lands in src-tauri/target/release
+cd src-tauri
+cargo build --release
 ```
 
-Bundling is off so the output is a single portable executable rather than an installer that writes to
-Program Files and the registry. `pnpm dev` on its own runs the interface in a browser against fixture
-data, which is useful for design work and does nothing to your games.
+The output is a single portable executable at
+`src-tauri/target/release/mfg-unlocker-gui.exe`. It has no runtime dependencies beyond Windows itself
+and writes nothing to Program Files or the registry.
 
 The Rust side lives in `src-tauri/src`: `steam.rs` reads Steam, `gamedir.rs` walks game folders,
 `compat.rs` and `nvidia.rs` judge compatibility, `release.rs` handles GitHub, `install.rs` and
-`store.rs` own install state and undo, `settings.rs`, `status.rs` and `winstate.rs` handle the files,
-and `commands.rs` is the IPC layer. The UI is React and Tailwind in `src`.
+`store.rs` own install state and undo, and `settings.rs` and `status.rs` handle the mod's files.
+The UI is native Rust in `src-tauri/src/rune_ui`, drawn by [Rune](https://github.com/anomalyco/rune).
 
 ## Troubleshooting
 
 **The in-game menu never appears.** The chosen proxy name was not loaded by that game. Try another
 free name, `winmm.dll` and `dinput8.dll` are the usual fallbacks. Vulkan games may not load DirectX
 proxy names at all, and a launcher selected as the executable will not load anything the real game
-does. If no `RTXMFG-*.log` shows up in the mod folder, the DLL never got loaded.
+does. If no `RTXMFG-*.log` shows up in `MFG-Unlocker` beside the executable (or beside it directly
+with an older mod build), the DLL never got loaded.
+
+**A game without DLSS still shows no DLSS or Frame Generation.** Check the Overview's Scene feed
+block. The game must be 64-bit DirectX 11 or 12. On an RTX card, the install card should show
+**Include Streamline runtime** ticked for a new install, and Overview should report the runtime as
+present after installing. A game that already ships its own Streamline files does not need the
+copy. In Settings, keep **Scene feed** and **DLSS Super Resolution / DLAA** on. Some games pick
+their own render resolution; use Settings, Scene feed, to choose DLAA or a quality mode. Check
+Diagnostics after launch for the engine, renderer and a log.
 
 **The Frame Generation option is greyed out on an RTX 20 or 30 card.** The game may hide it on those
 cards. Turn on **GPU name override** and restart the game: it reports the card as an RTX 4090, which
@@ -408,7 +514,9 @@ needed. The full text is in [LICENSE](LICENSE).
   included here. Its DLL embeds Intel XeSS program data under Intel's terms, which is why the app
   downloads it at run time instead of shipping it.
 - NVIDIA's per-title DLSS override data is fetched from NVIDIA's own site.
-- Built with [Tauri 2](https://tauri.app), React and Tailwind. Dependencies keep their own licences
-  (MIT and Apache-2.0).
+- The interface is built with [Rune](https://github.com/anomalyco/rune), a native Rust UI toolkit.
+- Icons come from [Hugeicons Core Free](https://hugeicons.com) (MIT). The interface uses Geist and
+  JetBrains Mono, both under the SIL Open Font License.
+- Other dependencies keep their own licences (MIT and Apache-2.0).
 
 Not affiliated with the mod's author, NVIDIA or Intel.
