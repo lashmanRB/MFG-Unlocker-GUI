@@ -122,6 +122,11 @@ fn read_control(object: &Map<String, Value>, settings: &mut GameSettings) {
             settings.dynamic_custom_target_frame_rate = if target == 0 { 120 } else { target };
         }
     }
+    if let Some(max) = integer(object, "dynamicMaxMultiplier") {
+        if (2..=6).contains(&max) {
+            settings.dynamic_max_multiplier = max;
+        }
+    }
 
     if let Some(preset) = integer(object, "dlssgPreset") {
         if preset <= 3 {
@@ -169,6 +174,7 @@ fn read_control(object: &Map<String, Value>, settings: &mut GameSettings) {
         Some(value) if value == 2 => Some(2),
         _ => None,
     };
+    settings.xemfg_block_hudless = flag(object, "xemfgBlockHudless");
     settings.latency_pacing = integer(object, "latencyPacing").unwrap_or(0).min(2);
     settings.dlss5 = flag(object, "dlss5");
     settings.dlss5_hook_stage = integer(object, "dlss5HookStage").unwrap_or(0).min(3);
@@ -233,6 +239,76 @@ fn read_preferences(text: &str, settings: &mut GameSettings) {
             settings.keybinds.insert(action.to_string(), value.to_string());
         }
     }
+
+    let scene_bool = |key: &str, fallback: bool| {
+        ini_value(&entries, "SceneFeed", key)
+            .and_then(read_bool)
+            .unwrap_or(fallback)
+    };
+    settings.scene_feed_enabled = scene_bool("Enabled", true);
+    settings.scene_feed_dlss = scene_bool("Dlss", true);
+    settings.scene_feed_jitter = scene_bool("Jitter", true);
+    settings.scene_feed_opti_upscale_only = scene_bool("OptiUpscaleOnly", false);
+    settings.scene_feed_layer_view_hudless = scene_bool("LayerViewHudless", true);
+    settings.scene_feed_game_motion_blur = scene_bool("GameMotionBlur", false);
+    settings.scene_feed_game_taa = scene_bool("GameTaa", false);
+    if let Some(value) = ini_value(&entries, "SceneFeed", "DlssMode") {
+        settings.scene_feed_dlss_mode = scene_feed_mode(value, "game");
+    }
+    if let Some(value) = ini_value(&entries, "SceneFeed", "OptiDlssMode") {
+        settings.scene_feed_opti_dlss_mode = scene_feed_mode(value, "auto");
+    }
+    if let Some(value) = ini_value(&entries, "SceneFeed", "MipBias") {
+        settings.scene_feed_mip_bias = scene_mip_bias(value);
+    }
+    if let Some(value) = ini_value(&entries, "SceneFeed", "LayerView") {
+        settings.scene_feed_layer_view = scene_layer_view(value);
+    }
+    if let Some(value) = ini_value(&entries, "SceneFeed", "LayerViewOpacity") {
+        settings.scene_feed_layer_view_opacity = value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|value| *value > 0)
+            .map(|value| value.clamp(10, 100))
+            .unwrap_or(100);
+    }
+}
+
+fn scene_feed_mode(value: &str, game: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "dlaa" => "dlaa",
+        "quality" => "quality",
+        "balanced" => "balanced",
+        "performance" => "performance",
+        "ultra_performance" | "ultraperformance" => "ultra_performance",
+        _ => game,
+    }
+    .to_string()
+}
+
+fn scene_mip_bias(value: &str) -> String {
+    let value = value.trim().to_ascii_lowercase();
+    if matches!(value.as_str(), "auto" | "sharp" | "off") {
+        return value;
+    }
+    if let Ok(number) = value.parse::<f32>() {
+        if number.is_finite() {
+            return format!("{:.2}", number.clamp(-3.0, 0.0));
+        }
+    }
+    "auto".to_string()
+}
+
+fn scene_layer_view(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "depth" => "depth",
+        "motion" | "vectors" => "motion",
+        "check" => "check",
+        "grid" | "all" => "grid",
+        _ => "off",
+    }
+    .to_string()
 }
 
 fn write_control(game_dir: &Path, settings: &GameSettings) -> Result<Option<String>, String> {
@@ -269,6 +345,13 @@ fn control_json(path: &Path, settings: &GameSettings) -> String {
         ("mode", Value::String(mode.to_string())),
         ("multiplier", Value::from(settings.multiplier.clamp(1, 6))),
         ("dynamicTargetFrameRate", Value::from(target_frame_rate(settings))),
+        (
+            "dynamicMaxMultiplier",
+            Value::from(match settings.dynamic_max_multiplier {
+                2..=6 => settings.dynamic_max_multiplier,
+                _ => 0,
+            }),
+        ),
         ("dlssgPreset", Value::from(settings.dlssg_preset.min(3))),
         ("dlssgDefaults", Value::from(defaults)),
         ("xemfgStandalone", Value::Bool(settings.xemfg_standalone)),
@@ -279,6 +362,7 @@ fn control_json(path: &Path, settings: &GameSettings) -> String {
         ("xemfgAllow1x", Value::Bool(settings.xemfg_allow1x)),
         ("xemfgTargetAsCap", Value::Bool(settings.xemfg_target_as_cap)),
         ("xemfgFlipQueue", Value::from(settings.xemfg_flip_queue.min(2))),
+        ("xemfgBlockHudless", Value::Bool(settings.xemfg_block_hudless)),
         ("latencyPacing", Value::from(settings.latency_pacing.min(2))),
         ("dlss5", Value::Bool(settings.dlss5)),
         ("dlss5HookStage", Value::from(settings.dlss5_hook_stage.min(3))),
@@ -318,6 +402,7 @@ fn control_json(path: &Path, settings: &GameSettings) -> String {
             Value::from(valid_preset(settings.dlss_rr_preset, &[0, 4, 5, 6])),
         ),
         ("vsyncMode", Value::from(settings.vsync_mode.min(2))),
+        ("vsyncChosen", Value::from(1)),
         (
             "reflexFrameLimitFps",
             Value::from(settings.reflex_frame_limit_fps.min(1000)),
@@ -434,6 +519,20 @@ fn ini_values(settings: &GameSettings) -> Vec<(&'static str, &'static str, Optio
             .filter(|value| !value.is_empty());
         values.push(("Keybinds", action, bound));
     }
+    values.extend([
+        ("SceneFeed", "Enabled", Some(on_off(settings.scene_feed_enabled))),
+        ("SceneFeed", "Dlss", Some(on_off(settings.scene_feed_dlss))),
+        ("SceneFeed", "Jitter", Some(on_off(settings.scene_feed_jitter))),
+        ("SceneFeed", "DlssMode", Some(scene_feed_mode(&settings.scene_feed_dlss_mode, "game"))),
+        ("SceneFeed", "OptiDlssMode", Some(scene_feed_mode(&settings.scene_feed_opti_dlss_mode, "auto"))),
+        ("SceneFeed", "OptiUpscaleOnly", Some(on_off(settings.scene_feed_opti_upscale_only))),
+        ("SceneFeed", "MipBias", Some(scene_mip_bias(&settings.scene_feed_mip_bias))),
+        ("SceneFeed", "LayerView", Some(scene_layer_view(&settings.scene_feed_layer_view))),
+        ("SceneFeed", "LayerViewOpacity", Some(settings.scene_feed_layer_view_opacity.clamp(10, 100).to_string())),
+        ("SceneFeed", "LayerViewHudless", Some(on_off(settings.scene_feed_layer_view_hudless))),
+        ("SceneFeed", "GameMotionBlur", Some(on_off(settings.scene_feed_game_motion_blur))),
+        ("SceneFeed", "GameTaa", Some(on_off(settings.scene_feed_game_taa))),
+    ]);
     values
 }
 
@@ -1132,5 +1231,74 @@ Thing=7\r\n\
         assert!(text.contains("Language=auto"), "{text}");
         let _ = std::fs::remove_dir_all(&game);
     }
-}
 
+    #[test]
+    fn v18_control_and_scene_feed_settings_round_trip() {
+        let game = scratch("v18");
+        let settings = GameSettings {
+            mode: "fixed".into(),
+            multiplier: 1,
+            dynamic_max_multiplier: 4,
+            xemfg_block_hudless: true,
+            scene_feed_enabled: true,
+            scene_feed_dlss: true,
+            scene_feed_jitter: false,
+            scene_feed_dlss_mode: "quality".into(),
+            scene_feed_opti_dlss_mode: "balanced".into(),
+            scene_feed_opti_upscale_only: true,
+            scene_feed_mip_bias: "-1.50".into(),
+            scene_feed_layer_view: "check".into(),
+            scene_feed_layer_view_opacity: 60,
+            scene_feed_layer_view_hudless: false,
+            scene_feed_game_motion_blur: true,
+            scene_feed_game_taa: true,
+            ..GameSettings::default()
+        };
+        write(&game, &settings).unwrap();
+        let control: Value = serde_json::from_str(&std::fs::read_to_string(game.join(CONTROL_FILE)).unwrap()).unwrap();
+        assert_eq!(control["multiplier"], 1);
+        assert_eq!(control["dynamicMaxMultiplier"], 4);
+        assert_eq!(control["xemfgBlockHudless"], true);
+        assert_eq!(control["vsyncChosen"], 1);
+        let ini = std::fs::read_to_string(game.join(UI_INI)).unwrap();
+        assert!(ini.contains("MipBias=-1.50"), "{ini}");
+        assert!(ini.contains("OptiUpscaleOnly=1"), "{ini}");
+        assert!(ini.contains("LayerView=check"), "{ini}");
+        assert!(ini.contains("GameMotionBlur=1"), "{ini}");
+        let back = read(&game).unwrap();
+        assert_eq!(back.multiplier, 1);
+        assert_eq!(back.dynamic_max_multiplier, 4);
+        assert!(back.xemfg_block_hudless);
+        assert!(!back.scene_feed_jitter);
+        assert_eq!(back.scene_feed_dlss_mode, "quality");
+        assert_eq!(back.scene_feed_opti_dlss_mode, "balanced");
+        assert!(back.scene_feed_opti_upscale_only);
+        assert_eq!(back.scene_feed_mip_bias, "-1.50");
+        assert_eq!(back.scene_feed_layer_view, "check");
+        assert_eq!(back.scene_feed_layer_view_opacity, 60);
+        assert!(!back.scene_feed_layer_view_hudless);
+        assert!(back.scene_feed_game_motion_blur);
+        assert!(back.scene_feed_game_taa);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn odd_scene_feed_values_fall_back_safely() {
+        let game = scratch("v18-invalid");
+        std::fs::write(game.join(CONTROL_FILE), r#"{"dynamicMaxMultiplier":8,"xemfgAllow1x":0}"#).unwrap();
+        let text = "[SceneFeed]\nEnabled=maybe\nDlss=off\nMipBias=sharp\nDlssMode=quality\nOptiDlssMode=auto\nLayerView=vectors\nLayerViewOpacity=3\nGameTaa=1\n";
+        std::fs::write(game.join(UI_INI), text).unwrap();
+        let settings = read(&game).unwrap();
+        assert_eq!(settings.dynamic_max_multiplier, 0);
+        assert!(!settings.xemfg_allow1x);
+        assert!(settings.scene_feed_enabled);
+        assert!(!settings.scene_feed_dlss);
+        assert_eq!(settings.scene_feed_mip_bias, "sharp");
+        assert_eq!(settings.scene_feed_dlss_mode, "quality");
+        assert_eq!(settings.scene_feed_opti_dlss_mode, "auto");
+        assert_eq!(settings.scene_feed_layer_view, "motion");
+        assert_eq!(settings.scene_feed_layer_view_opacity, 10);
+        assert!(settings.scene_feed_game_taa);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+}
