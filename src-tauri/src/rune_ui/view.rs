@@ -1649,6 +1649,7 @@ fn community_section(notes_data: &notes::GameNotes) -> El {
 
 fn exe_section(state: &UiState, game: &GameEntry) -> El {
     let mut body = col().w_full().gap(0.0);
+    let installed = game.install.is_some();
     if game.exe_candidates.is_empty() {
         body = body.child(
             text("No executable in this folder. Add the folder that holds the game exe, or set the exe again after the game is installed.")
@@ -1691,7 +1692,8 @@ fn exe_section(state: &UiState, game: &GameEntry) -> El {
                     .key(format!("exe-{}", candidate.name))
                     .role("radio")
                     .label(candidate.name.clone())
-                    .focusable(true)
+                    .focusable(!installed)
+                    .opacity(if installed { 0.55 } else { 1.0 })
                     .w_full()
                     .items_start()
                     .gap(10.0)
@@ -1700,7 +1702,11 @@ fn exe_section(state: &UiState, game: &GameEntry) -> El {
                     .radius(3.0)
                     .fill(if selected { hover() } else { rune::Color::TRANSPARENT })
                     .hover_fill(hover().alpha(0.5))
-                    .on_press(move |s: &mut UiState| s.selected_exe = Some(path.clone()))
+                    .on_press(move |s: &mut UiState| {
+                        if !installed {
+                            s.selected_exe = Some(path.clone());
+                        }
+                    })
                     .child(el().pt(3.0).child(marker))
                     .child(
                         col()
@@ -1730,10 +1736,10 @@ fn exe_section(state: &UiState, game: &GameEntry) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(
-                    widgets::button("use-exe", "Use this exe", ButtonKind::Secondary, true, state.applying_exe || same || state.selected_exe.is_none())
+                    widgets::button("use-exe", "Use this exe", ButtonKind::Secondary, true, state.applying_exe || installed || same || state.selected_exe.is_none())
                         .on_press(|s: &mut UiState| s.apply_selected_exe()),
                 )
-                .child(text("Sets the folder the mod installs into.").font(MICRO).color(dim())),
+                .child(text(if installed { "Undo the mod install before changing the executable." } else { "Sets the folder the mod installs into." }).font(MICRO).color(dim())),
         );
     }
     widgets::section(

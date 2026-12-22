@@ -355,6 +355,10 @@ pub struct StoredGame {
     pub app_id: Option<u32>,
     pub install_dir: String,
     pub exe_path: Option<String>,
+    // The folder the active proxy was actually installed into. Kept separate
+    // from a newly selected executable so undo can never look in the wrong place.
+    #[serde(default)]
+    pub installed_work_dir: Option<String>,
     pub dll_name: Option<String>,
     pub version: Option<String>,
     pub sha256: Option<String>,

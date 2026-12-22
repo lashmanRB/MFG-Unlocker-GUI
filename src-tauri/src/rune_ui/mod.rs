@@ -167,6 +167,19 @@ mod tests {
     }
 
     #[test]
+    fn installed_game_locks_the_executable_choice_until_undo() {
+        let mut rt = runtime(fixtures::scene_filtered);
+        assert!(rt.state.selected_game().unwrap().install.is_some());
+        let before = rt.state.selected_exe.clone();
+        rt.state.tab = state::WorkspaceTab::Overview;
+        rt.frame(0.0);
+        reveal(&mut rt, "exe-GameLauncher.exe");
+        rt.click("exe-GameLauncher.exe");
+        rt.frame(0.0);
+        assert_eq!(rt.state.selected_exe, before);
+    }
+
+    #[test]
     fn toggle_marks_settings_dirty_and_revert_restores_them() {
         let mut rt = runtime(fixtures::scene_filtered);
         let before = rt.state.settings.form.clone().unwrap();

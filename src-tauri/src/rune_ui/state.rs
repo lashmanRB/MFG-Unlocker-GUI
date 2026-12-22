@@ -484,6 +484,10 @@ impl UiState {
 
     pub fn apply_selected_exe(&mut self) {
         let Some(game) = self.selected_game() else { return };
+        if game.install.is_some() {
+            self.selected_exe = game.exe_path.clone();
+            return;
+        }
         let Some(exe_path) = self.selected_exe.clone() else { return };
         if self.applying_exe || game.exe_path.as_deref() == Some(exe_path.as_str()) {
             return;

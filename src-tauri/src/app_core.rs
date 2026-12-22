@@ -162,6 +162,7 @@ fn record_from_entry(entry: &GameEntry, previous: Option<&StoredGame>) -> Stored
         record.installed_at = old.installed_at;
         record.previous = old.previous.clone();
         record.streamline = old.streamline;
+        record.installed_work_dir = old.installed_work_dir.clone();
     }
     record
 }
@@ -433,21 +434,32 @@ pub fn forget_game(game_id: String) -> Result<(), String> {
 }
 
 pub fn set_game_exe(game_id: String, exe_path: String) -> Result<GameEntry, String> {
+    let dir = portable::data_dir()?;
+    set_game_exe_at(&dir, game_id, exe_path)
+}
+
+fn set_game_exe_at(dir: &Path, game_id: String, exe_path: String) -> Result<GameEntry, String> {
     with_state_lock(|| {
         if !Path::new(&exe_path).is_file() {
             return Err("That executable does not exist.".to_string());
         }
-        let dir = portable::data_dir()?;
-        let mut current = store::load(&dir);
+        let mut current = store::load(dir);
         let mut record = find_record(&current, &game_id)?;
         let install_dir = existing_dir(&record)?;
         let chosen = Path::new(&exe_path);
         if !chosen.starts_with(&install_dir) {
             return Err("The executable has to sit inside the game folder.".to_string());
         }
+        let same_exe = record
+            .exe_path
+            .as_deref()
+            .is_some_and(|old| normalize_path(old) == normalize_path(&exe_path));
+        if !same_exe && record.dll_name.is_some() {
+            return Err("Undo the mod install before choosing another executable.".to_string());
+        }
         record.exe_path = Some(exe_path);
         store::upsert(&mut current, record.clone());
-        store::save(&dir, &current)?;
+        store::save(dir, &current)?;
         Ok(make_entry(
             &record.name,
             &record.source,
@@ -456,7 +468,7 @@ pub fn set_game_exe(game_id: String, exe_path: String) -> Result<GameEntry, Stri
             record.size_on_disk,
             record.library_path.clone(),
             Some(&record),
-            &nvidia::load(&dir, false),
+            &nvidia::load(dir, false),
         ))
     })
 }
@@ -471,11 +483,24 @@ fn install_at(
     let mut current = store::load(dir);
     let mut record = find_record(&current, game_id)?;
     let install_dir = existing_dir(&record)?;
-    let work = PathBuf::from(&record.exe_path.clone().unwrap_or_default())
+    let selected_work = PathBuf::from(&record.exe_path.clone().unwrap_or_default())
         .parent()
         .filter(|parent| parent.is_dir())
         .map(|parent| parent.to_path_buf())
         .unwrap_or(install_dir);
+    let work = match record.installed_work_dir.as_deref().filter(|_| record.dll_name.is_some()) {
+        Some(saved) => {
+            let path = PathBuf::from(saved);
+            if !path.is_dir() {
+                return Err(format!(
+                    "The folder where MFG Unlocker is installed no longer exists: {}. Nothing was changed.",
+                    path.display()
+                ));
+            }
+            path
+        }
+        None => selected_work,
+    };
 
     if !gamedir::check_folder_writable(&work) {
         return Err(format!(
@@ -501,6 +526,7 @@ fn install_at(
     record.installed_at = Some(info.installed_at);
     record.version = version.clone();
     record.previous = info.previous.clone();
+    record.installed_work_dir = Some(work.to_string_lossy().to_string());
     let streamline_present = work
         .join(STREAMLINE_DIR)
         .join("sl.interposer.dll")
@@ -520,11 +546,31 @@ fn uninstall_at(dir: &Path, game_id: &str) -> Result<(), String> {
         return Err("Nothing is installed here.".to_string());
     };
     let install_dir = PathBuf::from(&record.install_dir);
-    let work = PathBuf::from(&record.exe_path.clone().unwrap_or_default())
+    let selected_work = PathBuf::from(&record.exe_path.clone().unwrap_or_default())
         .parent()
         .filter(|parent| parent.is_dir())
         .map(|parent| parent.to_path_buf())
         .unwrap_or(install_dir);
+    let work = match record.installed_work_dir.as_deref() {
+        Some(saved) => {
+            let path = PathBuf::from(saved);
+            if !path.is_dir() {
+                return Err(format!(
+                    "The folder where MFG Unlocker was installed is missing: {}. Nothing was changed.",
+                    path.display()
+                ));
+            }
+            path
+        }
+        None => selected_work,
+    };
+    if !work.join(&info.dll_name).is_file() {
+        return Err(format!(
+            "MFG Unlocker's {} was not found in {}. Nothing was changed; the selected executable may no longer point at the folder where the mod was installed.",
+            info.dll_name,
+            work.display()
+        ));
+    }
     install::uninstall(&work, &info)?;
     if record.streamline {
         install::remove_streamline(&work);
@@ -539,6 +585,7 @@ fn uninstall_at(dir: &Path, game_id: &str) -> Result<(), String> {
             record.bink_backup = info.bink_backup.clone();
             record.previous = None;
             record.streamline = false;
+            record.installed_work_dir = Some(work.to_string_lossy().to_string());
         }
         None => {
             record.dll_name = None;
@@ -548,6 +595,7 @@ fn uninstall_at(dir: &Path, game_id: &str) -> Result<(), String> {
             record.installed_at = None;
             record.previous = None;
             record.streamline = false;
+            record.installed_work_dir = None;
         }
     }
     store::upsert(&mut current, record);
@@ -637,6 +685,14 @@ fn work_dir_in(dir: &Path, game_id: &str) -> Result<PathBuf, String> {
     let current = store::load(dir);
     let record = find_record(&current, game_id)?;
     let install_dir = install_dir_of(&record);
+    if record.dll_name.is_some() {
+        if let Some(saved) = record.installed_work_dir.as_deref() {
+            let path = PathBuf::from(saved);
+            if path.is_dir() {
+                return Ok(path);
+            }
+        }
+    }
     Ok(exe_dir_of(record.exe_path.as_deref()).unwrap_or(install_dir))
 }
 
@@ -1131,6 +1187,91 @@ mod tests {
         assert_eq!(saved.name, "Late night");
         assert!(nested.join("RTXMFG-Dlss5Presets.txt").is_file());
         assert_eq!(dlss5::presets(&nested).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn changing_executable_while_installed_is_refused_and_undo_follows_the_installed_folder() {
+        let root = scratch("exe-switch");
+        let data = root.join("data");
+        let game_dir = root.join("game");
+        fs::create_dir_all(&data).unwrap();
+        seed_release(&data, "v1.0.0", b"MZ build RTXMFG\n");
+        let id = seed_game(&data, &game_dir);
+        let work = work_dir_in(&data, &id).unwrap();
+        let original_exe = game_dir.join("Binaries").join("Game.exe");
+        let alternate_dir = game_dir.join("Alternate");
+        fs::create_dir_all(&alternate_dir).unwrap();
+        let alternate_exe = alternate_dir.join("Other.exe");
+        fs::write(&alternate_exe, vec![0u8; 1024]).unwrap();
+
+        // Choosing a different executable is still fine before anything is installed.
+        let entry = set_game_exe_at(&data, id.clone(), alternate_exe.to_string_lossy().to_string()).unwrap();
+        assert_eq!(entry.exe_path.as_deref(), Some(alternate_exe.to_string_lossy().as_ref()));
+        set_game_exe_at(&data, id.clone(), original_exe.to_string_lossy().to_string()).unwrap();
+
+        let runtime_source = data.join("release").join("v1.0.0").join(STREAMLINE_DIR);
+        fs::create_dir_all(&runtime_source).unwrap();
+        fs::write(runtime_source.join("sl.interposer.dll"), b"runtime").unwrap();
+        fs::write(runtime_source.join("LICENSE-Streamline.txt"), b"license").unwrap();
+        let installed = install_at(&data, &id, "winmm.dll", true).unwrap();
+        assert!(installed.streamline);
+        let record = find_record(&store::load(&data), &id).unwrap();
+        assert_eq!(record.installed_work_dir.as_deref(), Some(work.to_string_lossy().as_ref()));
+        assert_eq!(record.exe_path.as_deref(), Some(original_exe.to_string_lossy().as_ref()));
+
+        let error = set_game_exe_at(&data, id.clone(), alternate_exe.to_string_lossy().to_string()).unwrap_err();
+        assert!(error.contains("Undo the mod install before choosing another executable."), "{error}");
+        let record = find_record(&store::load(&data), &id).unwrap();
+        assert_eq!(record.exe_path.as_deref(), Some(original_exe.to_string_lossy().as_ref()));
+        assert!(work.join("winmm.dll").is_file());
+        assert!(work.join(STREAMLINE_DIR).join("sl.interposer.dll").is_file());
+
+        // A record touched outside this flow may point the selected exe elsewhere.
+        // Undo must still use the directory recorded at install time.
+        let mut current = store::load(&data);
+        let mut record = find_record(&current, &id).unwrap();
+        record.exe_path = Some(alternate_exe.to_string_lossy().to_string());
+        store::upsert(&mut current, record);
+        store::save(&data, &current).unwrap();
+        assert_eq!(work_dir_in(&data, &id).unwrap(), work);
+        uninstall_at(&data, &id).unwrap();
+        assert!(!work.join("winmm.dll").exists());
+        assert!(!work.join(STREAMLINE_DIR).exists());
+        assert!(!alternate_dir.join("winmm.dll").exists());
+        assert!(alternate_exe.is_file());
+        let record = find_record(&store::load(&data), &id).unwrap();
+        assert!(record.dll_name.is_none());
+        assert!(record.installed_work_dir.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_refuses_to_clear_a_record_when_the_proxy_is_not_in_the_resolved_folder() {
+        let root = scratch("wrong-undo-folder");
+        let data = root.join("data");
+        let game_dir = root.join("game");
+        fs::create_dir_all(&data).unwrap();
+        seed_release(&data, "v1.0.0", b"MZ build RTXMFG\n");
+        let id = seed_game(&data, &game_dir);
+        let work = work_dir_in(&data, &id).unwrap();
+        install_at(&data, &id, "winmm.dll", false).unwrap();
+        let alternate_dir = game_dir.join("Alternate");
+        fs::create_dir_all(&alternate_dir).unwrap();
+        let alternate_exe = alternate_dir.join("Other.exe");
+        fs::write(&alternate_exe, vec![0u8; 1024]).unwrap();
+        let mut current = store::load(&data);
+        let mut record = find_record(&current, &id).unwrap();
+        record.installed_work_dir = None;
+        record.exe_path = Some(alternate_exe.to_string_lossy().to_string());
+        store::upsert(&mut current, record);
+        store::save(&data, &current).unwrap();
+
+        let error = uninstall_at(&data, &id).unwrap_err();
+        assert!(error.contains("was not found"), "{error}");
+        assert!(work.join("winmm.dll").is_file(), "the real installed proxy is left alone");
+        let record = find_record(&store::load(&data), &id).unwrap();
+        assert_eq!(record.dll_name.as_deref(), Some("winmm.dll"), "the record is not silently cleared");
         let _ = fs::remove_dir_all(&root);
     }
 
