@@ -1758,7 +1758,7 @@ fn exe_section(state: &UiState, game: &GameEntry) -> El {
             }
             list = list.child(
                 row()
-                    .key(format!("exe-{}", candidate.name))
+                    .key(format!("exe-{}", candidate.path))
                     .role("radio")
                     .label(candidate.name.clone())
                     .focusable(!installed)

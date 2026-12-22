@@ -107,6 +107,7 @@ pub fn run() {
         ("compact-settings", fixtures::scene_compact_settings),
         ("compact-wizard", fixtures::scene_compact_wizard),
         ("scene-feed", fixtures::scene_scene_feed),
+        ("ea-wrc", fixtures::scene_ea_wrc),
         ("scene-feed-settings", fixtures::scene_scene_feed_settings),
     ];
 
@@ -175,8 +176,9 @@ mod tests {
         let before = rt.state.selected_exe.clone();
         rt.state.tab = state::WorkspaceTab::Overview;
         rt.frame(0.0);
-        reveal(&mut rt, "exe-GameLauncher.exe");
-        rt.click("exe-GameLauncher.exe");
+        let launcher = format!("exe-{}", rt.state.selected_game().unwrap().exe_candidates[1].path);
+        reveal(&mut rt, &launcher);
+        rt.click(&launcher);
         rt.frame(0.0);
         assert_eq!(rt.state.selected_exe, before);
     }
@@ -735,5 +737,13 @@ mod tests {
         assert_eq!(state.settings.form.as_ref(), Some(&edited));
         assert!(!state.scanning);
         assert!(state.scan_progress.is_none());
+    }
+
+    #[test]
+    fn ea_wrc_with_duplicate_launcher_names_renders_without_panicking() {
+        let rt = runtime(fixtures::scene_ea_wrc);
+        assert_eq!(rt.state.selected_game().map(|game| game.name.as_str()), Some("EA SPORTS\u{2122} WRC"));
+        let trees = rt.elements();
+        assert!(trees.iter().filter(|element| element.key.as_deref().is_some_and(|key| key.starts_with("exe-"))).count() >= 4);
     }
 }

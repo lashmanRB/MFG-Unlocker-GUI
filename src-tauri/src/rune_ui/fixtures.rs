@@ -210,6 +210,58 @@ pub fn scene_scene_feed(state: &mut UiState) {
     state.default_scene_runtime();
 }
 
+pub fn scene_ea_wrc(state: &mut UiState) {
+    scene_populated(state);
+    let root = "F:\\SteamLibrary\\steamapps\\common\\EA SPORTS WRC";
+    let bin = format!("{root}\\WRC\\Binaries\\Win64");
+    let game = &mut state.games[0];
+    game.name = "EA SPORTS\u{2122} WRC".to_string();
+    game.app_id = Some(1849250);
+    game.install_dir = root.to_string();
+    game.work_dir = bin.clone();
+    game.install = None;
+    game.compat.state = "scene-candidate".into();
+    game.compat.has_frame_gen = false;
+    game.compat.has_streamline = false;
+    game.compat.has_super_res = false;
+    game.compat.has_opti_scaler = false;
+    game.compat.has_vulkan = false;
+    game.compat.has_streamline_folder = false;
+    game.compat.bits = 64;
+    game.compat.has_dx11 = false;
+    game.compat.has_dx12 = false;
+    game.compat.has_dx9 = false;
+    game.compat.has_dx10 = false;
+    game.compat.notes = vec![
+        "This is a 64-bit game. The renderer could not be identified as DirectX 11, DirectX 12 or Vulkan from the executable, but the scene feed is worth trying in those games.".into(),
+    ];
+    game.compat.nvidia_tier = 0;
+    game.compat.nvidia_name = None;
+    let wrc = format!("{bin}\\WRC.exe");
+    game.exe_path = Some(wrc.clone());
+    game.exe_candidates = vec![
+        ExeCandidate { path: wrc, name: "WRC.exe".into(), size_bytes: 362_109_760 },
+        ExeCandidate {
+            path: format!("{bin}\\EAAntiCheat.Installer.exe"),
+            name: "EAAntiCheat.Installer.exe".into(),
+            size_bytes: 129_671_456,
+        },
+        ExeCandidate {
+            path: format!("{root}\\EAAntiCheat\\EAAntiCheat.Installer.exe"),
+            name: "EAAntiCheat.Installer.exe".into(),
+            size_bytes: 129_671_456,
+        },
+        ExeCandidate {
+            path: format!("{bin}\\EAAntiCheat.GameServiceLauncher.exe"),
+            name: "EAAntiCheat.GameServiceLauncher.exe".into(),
+            size_bytes: 19_958_000,
+        },
+    ];
+    state.selected_exe = game.exe_path.clone();
+    let id = state.games[0].id.clone();
+    state.select_game(&id);
+}
+
 pub fn scene_scene_feed_settings(state: &mut UiState) {
     scene_scene_feed(state);
     state.tab = WorkspaceTab::Settings;
