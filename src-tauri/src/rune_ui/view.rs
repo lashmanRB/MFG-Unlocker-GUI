@@ -43,6 +43,7 @@ pub fn view(state: &UiState, cx: &mut Cx<UiState>) -> El {
                 .min_h(0.0)
                 .child(topbar(state, compact))
                 .child(hairline(line()).w_full())
+                .child(scan_status(state, width, compact))
                 .child(
                     row()
                         .w_full()
@@ -112,6 +113,59 @@ pub fn view(state: &UiState, cx: &mut Cx<UiState>) -> El {
         root = root.child(toasts_overlay(state));
     }
     root
+}
+
+fn progress_bar(key: &str, width: f32, fraction: f32) -> El {
+    let width = width.max(1.0);
+    let filled = (width * fraction.clamp(0.0, 1.0)).max(if fraction > 0.0 { 2.0 } else { 0.0 });
+    row()
+        .key(key)
+        .w(width)
+        .h(4.0)
+        .radius(2.0)
+        .fill(line_strong().alpha(0.65))
+        .child(
+            el()
+                .key(format!("{key}-fill"))
+                .w(filled)
+                .h(4.0)
+                .radius(2.0)
+                .fill(accent()),
+        )
+}
+
+fn scan_status(state: &UiState, width: f32, compact: bool) -> El {
+    if !state.scanning {
+        return el().key("scan-status").w_full().h(0.0);
+    }
+    let progress = state.scan_progress.as_ref();
+    let stage = progress
+        .map(|value| value.stage.clone())
+        .unwrap_or_else(|| "Checking library".to_string());
+    let fraction = progress.map(|value| value.fraction()).unwrap_or(0.0);
+    let count = progress
+        .filter(|value| value.total > 0)
+        .map(|value| format!("{} / {}", value.done, value.total))
+        .unwrap_or_default();
+    let pad = if compact { 10.0 } else { 16.0 };
+    let mut info = row().w_full().items_center().gap(8.0)
+        .child(icons::glyph(icons::REFRESHCW, 12.0, accent()))
+        .child(text(stage.clone()).font(BODY_12).color(ink()).grow(1.0).shrink().truncate());
+    if !count.is_empty() {
+        info = info.child(text(count).font(MONO_SMALL).color(muted()));
+    }
+    col()
+        .key("scan-status")
+        .role("status")
+        .label(format!("Scanning library: {stage}"))
+        .w_full()
+        .h(42.0)
+        .justify_center()
+        .gap(5.0)
+        .px(pad)
+        .fill(elevated().alpha(0.55))
+        .child(info)
+        .child(progress_bar("scan-progress", (width - pad * 2.0).max(1.0), fraction))
 }
 
 fn toasts_overlay(state: &UiState) -> El {
@@ -738,7 +792,7 @@ fn rail(state: &UiState, width: f32) -> El {
         let install_count = bulk_state::selected_install_ids(state).len();
         let uninstall_count = bulk_state::selected_uninstall_ids(state).len();
         let count_label = text(format!("{} selected", state.selected_ids.len())).font(MICRO.mono()).color(muted());
-        let mut install_btn = widgets::button("rail-bulk-install", "Install", ButtonKind::Ghost, true, install_count == 0)
+        let mut install_btn = widgets::button("rail-bulk-install", "Install", ButtonKind::Ghost, true, install_count == 0 || state.scanning)
             .on_press(|s: &mut UiState, _tx: &mut Tx| {
                 let ids = bulk_state::selected_install_ids(s);
                 bulk_state::begin_install(s, ids);
@@ -746,7 +800,7 @@ fn rail(state: &UiState, width: f32) -> El {
         if install_count == 0 {
             install_btn = install_btn.help("Every selected game has the mod");
         }
-        let mut uninstall_btn = widgets::button("rail-bulk-uninstall", "Uninstall", ButtonKind::Ghost, true, uninstall_count == 0)
+        let mut uninstall_btn = widgets::button("rail-bulk-uninstall", "Uninstall", ButtonKind::Ghost, true, uninstall_count == 0 || state.scanning)
             .on_press(|s: &mut UiState, _tx: &mut Tx| {
                 let ids = bulk_state::selected_uninstall_ids(s);
                 bulk_state::begin_uninstall(s, ids);
@@ -1083,35 +1137,50 @@ fn art_box(state: &UiState, game: &GameEntry, width: f32, height: f32, font_size
 fn workspace(state: &UiState, cx: &mut Cx<UiState>, rail_w: f32, compact: bool) -> El {
     let base = col().key("workspace").w_full().grow(1.0).min_h(0.0);
     if state.scan.is_none() && state.phase == LoadPhase::Loading {
-        let block = |w: f32, h: f32| el().w(w).h(h).radius(3.0).fill(hover());
+        let progress = state.scan_progress.as_ref();
+        let stage = progress
+            .map(|value| value.stage.clone())
+            .unwrap_or_else(|| "Preparing library".to_string());
+        let fraction = progress.map(|value| value.fraction()).unwrap_or(0.0);
+        let count = progress
+            .filter(|value| value.total > 0)
+            .map(|value| format!("{} / {}", value.done, value.total))
+            .unwrap_or_default();
+        let card_w = (cx.window_size().0 - rail_w - if compact { 36.0 } else { 64.0 }).clamp(180.0, 420.0);
         return base
             .key("workspace-loading")
             .child(
-                row()
+                el()
                     .w_full()
-                    .gap(14.0)
-                    .px(16.0)
-                    .py(12.0)
-                    .child(block(206.0, 116.0))
+                    .h_full()
+                    .center()
+                    .padding(if compact { 16.0 } else { 24.0 })
                     .child(
                         col()
-                            .grow(1.0)
-                            .gap(10.0)
-                            .py(4.0)
-                            .child(block(220.0, 16.0))
-                            .child(block(440.0, 10.0))
-                            .child(block(224.0, 28.0)),
+                            .w_full()
+                            .max_w(card_w)
+                            .gap(0.0)
+                            .child(
+                                el().size(36.0, 36.0).center().radius(6.0)
+                                    .fill(raised()).border(1.0, line())
+                                    .child(icons::glyph(icons::REFRESHCW, 17.0, accent())),
+                            )
+                            .child(el().h(14.0))
+                            .child(text("Scanning your game library").font(rune::tok::TextStyle::new(15.0, 600.0).tracking(-0.15)).color(ink()))
+                            .child(el().h(7.0))
+                            .child(
+                                text("Checking game folders and graphics files. The first scan takes a moment; later launches use the saved list.")
+                                    .font(BODY_12.lh(19.5)).color(muted()).wrap().w_full(),
+                            )
+                            .child(el().h(18.0))
+                            .child(progress_bar("loading-progress", card_w, fraction))
+                            .child(el().h(8.0))
+                            .child(
+                                row().w_full().gap(8.0).items_center()
+                                    .child(text(stage).font(SMALL_11).color(muted()).grow(1.0).shrink().truncate())
+                                    .child(text(count).font(MONO_SMALL).color(dim())),
+                            ),
                     ),
-            )
-            .child(hairline(line()).w_full())
-            .child(
-                col()
-                    .w_full()
-                    .gap(12.0)
-                    .padding(16.0)
-                    .child(el().w_full().h(112.0).radius(3.0).fill(hover()))
-                    .child(el().w_full().h(96.0).radius(3.0).fill(hover()))
-                    .child(el().w_full().h(96.0).radius(3.0).fill(hover())),
             );
     }
     if let LoadPhase::Error(message) = &state.phase {
@@ -1297,7 +1366,7 @@ fn game_header(state: &UiState, game: &GameEntry, compact: bool, wide: bool) -> 
             .on_press(|s: &mut UiState, _tx: &mut Tx| s.start_open_folder()),
     );
     let mut mod_actions = row().gap(8.0).items_center();
-    let install_ready = state.proxy_available() && state.install_busy.is_none();
+    let install_ready = state.proxy_available() && state.install_busy.is_none() && !state.scanning;
     mod_actions = mod_actions.child(
         widgets::button_with_icon(
             "game-install",
@@ -1316,7 +1385,7 @@ fn game_header(state: &UiState, game: &GameEntry, compact: bool, wide: bool) -> 
                 "Undo install",
                 ButtonKind::Danger,
                 true,
-                state.install_busy.is_some(),
+                state.install_busy.is_some() || state.scanning,
                 Some(icons::glyph(icons::UNDO2, 12.0, danger())),
             )
             .on_press(|s: &mut UiState, _tx: &mut Tx| s.request_undo()),
@@ -1440,9 +1509,9 @@ fn frame_gen_section(state: &UiState, game: &GameEntry, compact: bool, wide_cont
     let probes = if scene_path {
         vec![
             ("64-bit game", game.compat.bits == 64),
-            ("DirectX 11 / 12", game.compat.has_dx11 || game.compat.has_dx12),
-            ("DLSS + Frame Generation", game.compat.state == "scene-feed"),
-            ("Streamline runtime", game.compat.has_streamline_folder),
+            ("DirectX 11 / 12 / Vulkan", game.compat.has_dx11 || game.compat.has_dx12 || game.compat.has_vulkan),
+            ("Scene feed target", game.compat.state == "scene-feed"),
+            ("Streamline runtime (RTX)", game.compat.has_streamline_folder),
         ]
     } else {
         vec![
@@ -2011,7 +2080,7 @@ fn install_card(state: &UiState, game: &GameEntry) -> El {
         ));
     }
 
-    let install_disabled = !state.proxy_available() || state.install_busy.is_some();
+    let install_disabled = !state.proxy_available() || state.install_busy.is_some() || state.scanning;
     let gpu_rtx = state.scan.as_ref().is_some_and(|scan| scan.gpu.max_multiplier > 0);
     let needs_scene_runtime = gpu_rtx
         && !game.compat.has_frame_gen
@@ -2050,7 +2119,7 @@ fn install_card(state: &UiState, game: &GameEntry) -> El {
                         .gap(2.0)
                         .child(text("Include Streamline runtime").font(BODY_12).color(ink()))
                         .child(
-                            text("Copies RTXMFG-Streamline from the mod download into the mod folder. Needed for the DLSS scene feed on RTX cards.")
+                            text("Copies RTXMFG-Streamline from the mod download into the mod folder. Needed for the DLSS scene feed on RTX cards; AMD and Intel cards use XeMFG instead. Changes apply at the next game start.")
                                 .font(SMALL_11)
                                 .color(dim())
                                 .wrap()
@@ -2083,7 +2152,7 @@ fn install_card(state: &UiState, game: &GameEntry) -> El {
                 "Undo install",
                 ButtonKind::Danger,
                 true,
-                state.install_busy.is_some(),
+                state.install_busy.is_some() || state.scanning,
                 Some(icons::glyph(icons::UNDO2, 12.0, danger())),
             )
             .on_press(|s: &mut UiState, _tx: &mut Tx| s.request_undo()),

@@ -246,14 +246,16 @@ fn read_preferences(text: &str, settings: &mut GameSettings) {
             .unwrap_or(fallback)
     };
     settings.scene_feed_enabled = scene_bool("Enabled", true);
+    settings.scene_feed_bridge_vulkan = scene_bool("BridgeVulkan", true);
     settings.scene_feed_dlss = scene_bool("Dlss", true);
     settings.scene_feed_jitter = scene_bool("Jitter", true);
     settings.scene_feed_opti_upscale_only = scene_bool("OptiUpscaleOnly", false);
     settings.scene_feed_layer_view_hudless = scene_bool("LayerViewHudless", true);
     settings.scene_feed_game_motion_blur = scene_bool("GameMotionBlur", false);
     settings.scene_feed_game_taa = scene_bool("GameTaa", false);
+    settings.scene_feed_game_speed = scene_bool("GameSpeed", true);
     if let Some(value) = ini_value(&entries, "SceneFeed", "DlssMode") {
-        settings.scene_feed_dlss_mode = scene_feed_mode(value, "game");
+        settings.scene_feed_dlss_mode = scene_feed_dlss_mode(value);
     }
     if let Some(value) = ini_value(&entries, "SceneFeed", "OptiDlssMode") {
         settings.scene_feed_opti_dlss_mode = scene_feed_mode(value, "auto");
@@ -283,6 +285,20 @@ fn scene_feed_mode(value: &str, game: &str) -> String {
         "performance" => "performance",
         "ultra_performance" | "ultraperformance" => "ultra_performance",
         _ => game,
+    }
+    .to_string()
+}
+
+// v1.8.1 renamed the default "game" choice to DLAA and made Performance the
+// default for a profile that has not picked a mode yet.
+fn scene_feed_dlss_mode(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "game" | "dlaa" => "dlaa",
+        "quality" => "quality",
+        "balanced" => "balanced",
+        "performance" => "performance",
+        "ultra_performance" | "ultraperformance" => "ultra_performance",
+        _ => "performance",
     }
     .to_string()
 }
@@ -521,9 +537,10 @@ fn ini_values(settings: &GameSettings) -> Vec<(&'static str, &'static str, Optio
     }
     values.extend([
         ("SceneFeed", "Enabled", Some(on_off(settings.scene_feed_enabled))),
+        ("SceneFeed", "BridgeVulkan", Some(on_off(settings.scene_feed_bridge_vulkan))),
         ("SceneFeed", "Dlss", Some(on_off(settings.scene_feed_dlss))),
         ("SceneFeed", "Jitter", Some(on_off(settings.scene_feed_jitter))),
-        ("SceneFeed", "DlssMode", Some(scene_feed_mode(&settings.scene_feed_dlss_mode, "game"))),
+        ("SceneFeed", "DlssMode", Some(scene_feed_dlss_mode(&settings.scene_feed_dlss_mode))),
         ("SceneFeed", "OptiDlssMode", Some(scene_feed_mode(&settings.scene_feed_opti_dlss_mode, "auto"))),
         ("SceneFeed", "OptiUpscaleOnly", Some(on_off(settings.scene_feed_opti_upscale_only))),
         ("SceneFeed", "MipBias", Some(scene_mip_bias(&settings.scene_feed_mip_bias))),
@@ -532,6 +549,7 @@ fn ini_values(settings: &GameSettings) -> Vec<(&'static str, &'static str, Optio
         ("SceneFeed", "LayerViewHudless", Some(on_off(settings.scene_feed_layer_view_hudless))),
         ("SceneFeed", "GameMotionBlur", Some(on_off(settings.scene_feed_game_motion_blur))),
         ("SceneFeed", "GameTaa", Some(on_off(settings.scene_feed_game_taa))),
+        ("SceneFeed", "GameSpeed", Some(on_off(settings.scene_feed_game_speed))),
     ]);
     values
 }
@@ -1241,6 +1259,7 @@ Thing=7\r\n\
             dynamic_max_multiplier: 4,
             xemfg_block_hudless: true,
             scene_feed_enabled: true,
+            scene_feed_bridge_vulkan: false,
             scene_feed_dlss: true,
             scene_feed_jitter: false,
             scene_feed_dlss_mode: "quality".into(),
@@ -1252,6 +1271,7 @@ Thing=7\r\n\
             scene_feed_layer_view_hudless: false,
             scene_feed_game_motion_blur: true,
             scene_feed_game_taa: true,
+            scene_feed_game_speed: false,
             ..GameSettings::default()
         };
         write(&game, &settings).unwrap();
@@ -1270,6 +1290,8 @@ Thing=7\r\n\
         assert_eq!(back.dynamic_max_multiplier, 4);
         assert!(back.xemfg_block_hudless);
         assert!(!back.scene_feed_jitter);
+        assert!(!back.scene_feed_bridge_vulkan);
+        assert!(ini.contains("BridgeVulkan=0"), "{ini}");
         assert_eq!(back.scene_feed_dlss_mode, "quality");
         assert_eq!(back.scene_feed_opti_dlss_mode, "balanced");
         assert!(back.scene_feed_opti_upscale_only);
@@ -1279,6 +1301,7 @@ Thing=7\r\n\
         assert!(!back.scene_feed_layer_view_hudless);
         assert!(back.scene_feed_game_motion_blur);
         assert!(back.scene_feed_game_taa);
+        assert!(!back.scene_feed_game_speed);
         let _ = std::fs::remove_dir_all(&game);
     }
 
@@ -1299,6 +1322,39 @@ Thing=7\r\n\
         assert_eq!(settings.scene_feed_layer_view, "motion");
         assert_eq!(settings.scene_feed_layer_view_opacity, 10);
         assert!(settings.scene_feed_game_taa);
+        let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn v181_migrates_the_old_scene_feed_quality_and_holds_game_speed_by_default() {
+        let game = scratch("v181-defaults");
+        std::fs::write(game.join(CONTROL_FILE), "{}").unwrap();
+        std::fs::write(
+            game.join(UI_INI),
+            "[SceneFeed]\nDlssMode=game\nGameSpeed=0\nBridgeVulkan=0\nObserveVulkan=0\nPictureLayers=1\nDepthContents=0\nInterfaceStands=1\n",
+        )
+        .unwrap();
+        let old = read(&game).unwrap();
+        assert_eq!(old.scene_feed_dlss_mode, "dlaa", "v1.8.1 reads the old game mode as DLAA");
+        assert!(!old.scene_feed_game_speed);
+        assert!(!old.scene_feed_bridge_vulkan);
+        write(&game, &old).unwrap();
+        let saved = std::fs::read_to_string(game.join(UI_INI)).unwrap();
+        for untouched in ["ObserveVulkan=0", "PictureLayers=1", "DepthContents=0", "InterfaceStands=1"] {
+            assert!(saved.contains(untouched), "internal preference {untouched} must survive a save: {saved}");
+        }
+
+        std::fs::write(game.join(UI_INI), "[SceneFeed]\nEnabled=1\n").unwrap();
+        let defaults = read(&game).unwrap();
+        assert_eq!(defaults.scene_feed_dlss_mode, "performance");
+        assert!(defaults.scene_feed_game_speed);
+        assert!(defaults.scene_feed_bridge_vulkan, "v1.8.1 enables the Vulkan bridge by default");
+
+        write(&game, &defaults).unwrap();
+        let ini = std::fs::read_to_string(game.join(UI_INI)).unwrap();
+        assert!(ini.contains("DlssMode=performance"), "{ini}");
+        assert!(ini.contains("GameSpeed=1"), "{ini}");
+        assert!(ini.contains("BridgeVulkan=1"), "{ini}");
         let _ = std::fs::remove_dir_all(&game);
     }
 }

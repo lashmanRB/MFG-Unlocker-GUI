@@ -7,7 +7,7 @@ use rune::{AppHandle, Image, ImageCache, Mods, TextEdit, Tx};
 use crate::app_core;
 use crate::appupdate::AppUpdate;
 use crate::model::{
-    AutoUpdateReport, GameEntry, ProxyOption, ReleaseInfo, ScanResult, UpdatedGame,
+    AutoUpdateReport, GameEntry, ProxyOption, ReleaseInfo, ScanProgress, ScanResult, UpdatedGame,
 };
 
 use super::prefs;
@@ -103,6 +103,7 @@ pub struct UiState {
     pub auto_update_started: bool,
     pub app_check_busy: bool,
     pub scan_ticket: u64,
+    pub scan_progress: Option<ScanProgress>,
     pub auto_update_ticket: u64,
     pub app_check_ticket: u64,
     pub rescan_ticket: u64,
@@ -163,6 +164,7 @@ impl UiState {
             auto_update_started: false,
             app_check_busy: false,
             scan_ticket: 0,
+            scan_progress: None,
             auto_update_ticket: 0,
             app_check_ticket: 0,
             rescan_ticket: 0,
@@ -262,7 +264,33 @@ impl UiState {
         games.sort_by(game_cmp);
         self.scan = Some(result);
         self.games = games;
+        self.scan_progress = None;
         self.phase = LoadPhase::Ready;
+        self.ensure_selection();
+        self.reload_proxies();
+        if let Some(id) = self.selected_id.clone() {
+            settings_state::load_settings(self, &id);
+        }
+    }
+
+    // A scan running behind a cached list must not throw away a draft or a
+    // selection the user made while it was checking folders.
+    pub fn apply_refresh(&mut self, result: ScanResult) {
+        let selected = self.selected_id.clone();
+        let keep_selection = selected.as_ref().is_some_and(|id| {
+            result.scan.games.iter().chain(result.manual.iter()).any(|game| &game.id == id)
+        });
+        let mut games = result.scan.games.clone();
+        games.extend(result.manual.clone());
+        games.sort_by(game_cmp);
+        self.scan = Some(result);
+        self.games = games;
+        self.phase = LoadPhase::Ready;
+        self.scanning = false;
+        self.scan_progress = None;
+        if keep_selection {
+            return;
+        }
         self.ensure_selection();
         self.reload_proxies();
         if let Some(id) = self.selected_id.clone() {
@@ -879,25 +907,47 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
 
 pub fn start_scan(state: &mut UiState, force: bool) {
     let Some(handle) = state.handle.clone() else { return };
+    if state.scan.is_none() && !state.fixture_mode {
+        if let Some(cached) = app_core::cached_scan() {
+            state.apply_scan(cached);
+        }
+    }
     state.scanning = true;
     state.scan_ticket = state.scan_ticket.wrapping_add(1);
     let ticket = state.scan_ticket;
+    state.scan_progress = Some(ScanProgress::stage("Checking the saved library"));
     if state.scan.is_none() {
         state.phase = LoadPhase::Loading;
     }
     let first_run = !state.auto_update_started;
+    let progress_handle = handle.clone();
+    let progress = move |update: ScanProgress| {
+        let _ = progress_handle.update_if(move |s: &mut UiState, _tx: &mut Tx| {
+            if s.scan_ticket != ticket || !s.scanning {
+                return false;
+            }
+            s.scan_progress = Some(update);
+            true
+        });
+    };
     let _ = rune::task::spawn("scan games", move || {
-        let result = app_core::scan_all(force);
+        let result = app_core::scan_all_reporting(force, progress);
         handle.update_if(move |s: &mut UiState, tx: &mut Tx| {
             if s.scan_ticket != ticket {
                 return false;
             }
             s.scanning = false;
+            s.scan_progress = None;
             let was_refresh = s.refreshing;
             s.refreshing = false;
+            let had_library = s.scan.is_some();
             match result {
                 Ok(scan) => {
-                    s.apply_scan(scan);
+                    if had_library {
+                        s.apply_refresh(scan);
+                    } else {
+                        s.apply_scan(scan);
+                    }
                     tx.instant();
                 }
                 Err(error) => {

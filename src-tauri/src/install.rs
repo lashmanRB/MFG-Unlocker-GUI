@@ -1,5 +1,7 @@
 use crate::model::{InstallInfo, PreviousInstall, MOD_DLL_NAME, STREAMLINE_DIR};
 use crate::release;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 // A mod DLL that a process has mapped cannot be replaced or removed, and Windows
@@ -21,8 +23,10 @@ fn io_message(error: &std::io::Error, path: &Path, what: &str) -> String {
     }
 }
 
-// A mod DLL is a few megabytes; a scan bigger than this is a different file.
-const MARKER_SCAN_LIMIT: u64 = 16 * 1024 * 1024;
+// The DLL has grown with every release (v1.8.1 is about 18 MiB), so leave room
+// for that growth. The scan is streamed and stops after this many bytes.
+const MARKER_SCAN_LIMIT: u64 = 64 * 1024 * 1024;
+const MARKER_CHUNK: usize = 1024 * 1024;
 // Below this, two files of nearly the same size say nothing about either of them.
 const SIMILAR_SIZE_FLOOR: u64 = 256 * 1024;
 
@@ -304,13 +308,39 @@ fn is_mod_image(path: &Path) -> bool {
     if file_size(path) > MARKER_SCAN_LIMIT {
         return false;
     }
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(mut file) = File::open(path) else {
         return false;
     };
+    let mut carry = Vec::new();
+    let mut scanned = 0u64;
+    loop {
+        let mut chunk = vec![0u8; MARKER_CHUNK];
+        let read = file.read(&mut chunk).unwrap_or(0);
+        if read == 0 {
+            return false;
+        }
+        chunk.truncate(read);
+        let mut bytes = std::mem::take(&mut carry);
+        bytes.extend_from_slice(&chunk);
+        if has_mod_marker(&bytes) {
+            return true;
+        }
+        scanned += read as u64;
+        if scanned >= MARKER_SCAN_LIMIT {
+            return false;
+        }
+        // Markers are short UTF-16 strings as well as plain ASCII; keep enough
+        // of the previous chunk that one split across a boundary is still found.
+        let keep = bytes.len().min(32);
+        carry = bytes[bytes.len() - keep..].to_vec();
+    }
+}
+
+fn has_mod_marker(bytes: &[u8]) -> bool {
     ["MFGUnlocker", "RTXMFG"].iter().any(|marker| {
-        let narrow = marker.as_bytes().to_vec();
+        let narrow = marker.as_bytes();
         let wide: Vec<u8> = narrow.iter().flat_map(|byte| [*byte, 0]).collect();
-        contains(&bytes, &narrow) || contains(&bytes, &wide)
+        contains(bytes, narrow) || contains(bytes, &wide)
     })
 }
 
@@ -527,6 +557,31 @@ mod tests {
         let other = root.join("other.dll");
         fs::write(&other, b"MZ nothing to see here").unwrap();
         assert!(!is_mod_image(&other));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_older_mod_build_larger_than_16_mib_is_still_recognized_and_updated() {
+        let root = scratch("large-old-build");
+        let data = data_dir(&root, "v1.8.1");
+        let game = root.join("game");
+        fs::create_dir_all(&game).unwrap();
+
+        // v1.8.0 is 18,035,712 bytes and carries its RTXMFG marker around the
+        // same offset as the real DLL. It is a renamed proxy, not MFGUnlocker.dll.
+        let mut old = vec![0u8; 18_035_712];
+        old[5_783_772..5_783_772 + b"RTXMFG".len()].copy_from_slice(b"RTXMFG");
+        fs::write(game.join("version.dll"), &old).unwrap();
+
+        let info = install(&data, &game, "version.dll").unwrap();
+        assert_eq!(fs::read(game.join("version.dll")).unwrap(), FAKE_DLL);
+        let previous = info.previous.as_ref().expect("the replaced build must be kept for undo");
+        assert_eq!(fs::metadata(&previous.path).unwrap().len(), old.len() as u64);
+        assert_eq!(previous.version, None);
+
+        // Undo still knows the old DLL was a mod build rather than a game file.
+        uninstall(&game, &info).unwrap();
+        assert_eq!(fs::read(game.join("version.dll")).unwrap(), old);
         let _ = fs::remove_dir_all(&root);
     }
 

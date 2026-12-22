@@ -5,8 +5,9 @@ use crate::appupdate;
 use crate::install;
 use crate::model::{
     normalize_path, ApplyResult, AutoUpdateReport, ExeCandidate, GameEntry, GameSettings,
-    InstallInfo, LogFile, ProxyOption, ReleaseInfo, ScanResult, StatusSummary, SteamLibrary,
-    SteamScan, StoredGame, Store, UpdatedGame, LOG_PREFIX, MOD_DATA_DIR, STREAMLINE_DIR,
+    InstallInfo, LogFile, ProxyOption, ReleaseInfo, ScanProgress, ScanResult, StatusSummary,
+    SteamLibrary, SteamScan, StoredGame, Store, UpdatedGame, LOG_PREFIX, MOD_DATA_DIR,
+    STREAMLINE_DIR,
 };
 use crate::nvidia;
 use crate::portable;
@@ -16,9 +17,11 @@ use crate::status;
 use crate::steam;
 use crate::store;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 const WORKERS: usize = 6;
 const MAX_EXES: usize = 24;
+const SCAN_CACHE_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 // Scans, installs and edits each load the store, change it and write it back.
 // Keep those read-modify-write cycles from interleaving when two workers run.
@@ -211,9 +214,15 @@ where
     })
 }
 
-fn scan_blocking(force: bool) -> Result<ScanResult, String> {
+fn scan_blocking(
+    force: bool,
+    progress: &(dyn Fn(ScanProgress) + Sync),
+) -> Result<ScanResult, String> {
     let dir = portable::data_dir()?;
+    progress(ScanProgress::stage("Checking graphics hardware"));
+    let gpu = compat::gpu();
     // The caches answer for a normal scan; a forced one asks the network again.
+    progress(ScanProgress::stage("Loading NVIDIA profile list"));
     let nvidia_list = if force {
         nvidia::refresh(&dir).unwrap_or_else(|_| nvidia::load(&dir, true))
     } else {
@@ -225,6 +234,7 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
     let mut apps = Vec::new();
     let mut steam_path = None;
 
+    progress(ScanProgress::stage("Reading Steam libraries"));
     match steam::find_steam() {
         Ok(found) => {
             match steam::libraries(&found) {
@@ -260,6 +270,32 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
         })
         .collect();
 
+    // A folder the user added and then moved away should leave the list with it.
+    let manual_records: Vec<StoredGame> = store
+        .games
+        .iter()
+        .filter(|record| record.source == "manual" && Path::new(&record.install_dir).is_dir())
+        .cloned()
+        .collect();
+    let signature = crate::scan_cache::signature(&apps, &store, &gpu, &nvidia_list);
+    if !force {
+        if let Some(cached) = crate::scan_cache::load(&dir) {
+            let fresh = release::unix_now().saturating_sub(cached.saved_at)
+                <= SCAN_CACHE_TTL_SECONDS;
+            if fresh && cached.signature == signature {
+                let mut result = cached.result;
+                crate::scan_cache::overlay_installs(&mut result, &store);
+                result.scan.steam_path = steam_path;
+                result.scan.libraries = labels;
+                result.scan.errors = errors;
+                result.gpu = gpu;
+                result.nvidia_fetched_at = nvidia_list.fetched_at;
+                progress(ScanProgress::counted("Library is up to date", 1, 1));
+                return Ok(result);
+            }
+        }
+    }
+
     let jobs: Vec<(steam::SteamApp, Option<StoredGame>)> = apps
         .iter()
         .map(|steam_app| {
@@ -275,13 +311,16 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
         })
         .collect();
 
+    let total_units = jobs.len() + manual_records.len() + 2;
+    let inspected = AtomicUsize::new(0);
+    progress(ScanProgress::counted("Inspecting installed games", 0, total_units));
     let mut steam_entries = run_parallel(&jobs, WORKERS, |(steam_app, previous)| {
         let library = libraries
             .iter()
             .filter(|root| steam_app.install_dir.starts_with(root))
             .max_by_key(|root| root.components().count())
             .map(|root| root.to_string_lossy().to_string());
-        make_entry(
+        let entry = make_entry(
             &steam_app.name,
             "steam",
             Some(steam_app.app_id),
@@ -290,7 +329,12 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
             library,
             previous.as_ref(),
             &nvidia_list,
-        )
+        );
+        let done = inspected.fetch_add(1, Ordering::Relaxed) + 1;
+        if done == total_units || done % (total_units / 100).max(1) == 0 {
+            progress(ScanProgress::counted("Inspecting installed games", done, total_units));
+        }
+        entry
     });
 
     // Store art for new titles sits behind a hash directory, so the plain CDN
@@ -300,6 +344,11 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
         .iter()
         .filter_map(|entry| entry.app_id)
         .collect();
+    progress(ScanProgress::counted(
+        "Matching cover art",
+        inspected.load(Ordering::Relaxed),
+        total_units,
+    ));
     let cover_catalog = crate::covers::ensure(&dir, &app_ids, true, force);
     for entry in &mut steam_entries {
         let Some(app_id) = entry.app_id else { continue };
@@ -307,17 +356,16 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
             entry.cover_urls.insert(0, url.clone());
         }
     }
+    inspected.fetch_add(1, Ordering::Relaxed);
 
-    // A folder the user added and then moved away should leave the list with it.
-    let manual_records: Vec<StoredGame> = store
-        .games
-        .iter()
-        .filter(|record| record.source == "manual" && Path::new(&record.install_dir).is_dir())
-        .cloned()
-        .collect();
+    progress(ScanProgress::counted(
+        "Inspecting manual game folders",
+        inspected.load(Ordering::Relaxed),
+        total_units,
+    ));
     let manual_entries = run_parallel(&manual_records, WORKERS, |record| {
         let install_dir = PathBuf::from(&record.install_dir);
-        make_entry(
+        let entry = make_entry(
             &record.name,
             "manual",
             None,
@@ -326,8 +374,18 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
             record.library_path.clone(),
             Some(record),
             &nvidia_list,
-        )
+        );
+        let done = inspected.fetch_add(1, Ordering::Relaxed) + 1;
+        if done == total_units || done % (total_units / 100).max(1) == 0 {
+            progress(ScanProgress::counted("Inspecting manual game folders", done, total_units));
+        }
+        entry
     });
+    progress(ScanProgress::counted(
+        "Saving library",
+        inspected.load(Ordering::Relaxed),
+        total_units,
+    ));
 
     let mut next = Store {
         cached_release_dir: store.cached_release_dir.clone(),
@@ -360,8 +418,7 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
 
     let mut games = steam_entries;
     games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-
-    Ok(ScanResult {
+    let result = ScanResult {
         scan: SteamScan {
             steam_path,
             libraries: labels,
@@ -369,13 +426,33 @@ fn scan_blocking(force: bool) -> Result<ScanResult, String> {
             errors,
         },
         manual: manual_entries,
-        gpu: compat::gpu(),
+        gpu,
         nvidia_fetched_at: nvidia_list.fetched_at,
-    })
+    };
+    // The scan records newly detected executables in the store. Hash that final
+    // state, so the next launch's cheap check matches what was just written.
+    let final_signature =
+        crate::scan_cache::signature(&apps, &store, &result.gpu, &nvidia_list);
+    let _ = crate::scan_cache::save(&dir, &final_signature, &result);
+    progress(ScanProgress::counted("Library ready", total_units, total_units));
+    Ok(result)
 }
 
-pub fn scan_all(force: bool) -> Result<ScanResult, String> {
-    with_state_lock(|| scan_blocking(force))
+pub fn scan_all_reporting(
+    force: bool,
+    progress: impl Fn(ScanProgress) + Sync,
+) -> Result<ScanResult, String> {
+    with_state_lock(|| scan_blocking(force, &progress))
+}
+
+// Used to show the last saved library while the normal scan checks whether it
+// still matches. A missing or corrupt cache simply falls back to a normal scan.
+pub fn cached_scan() -> Option<ScanResult> {
+    let dir = portable::data_dir().ok()?;
+    let mut cached = crate::scan_cache::load(&dir)?;
+    let store = store::load(&dir);
+    crate::scan_cache::overlay_installs(&mut cached.result, &store);
+    Some(cached.result)
 }
 
 pub fn rescan_game(game_id: String) -> Result<GameEntry, String> {

@@ -86,6 +86,8 @@ pub fn run() {
     spec.poll = Some(state::poll);
     spec.scenes = &[
         ("loading", scene_loading),
+        ("scanning", fixtures::scene_scanning),
+        ("refreshing", fixtures::scene_refreshing),
         ("error", scene_error),
         ("empty", scene_no_steam),
         ("populated", fixtures::scene_populated),
@@ -658,10 +660,20 @@ mod tests {
         rt.click("settings-scene-enabled-switch");
         rt.frame(0.0);
         assert!(rt.state.settings.form.as_ref().unwrap().scene_feed_enabled);
+        reveal(&mut rt, "settings-scene-vulkan-switch");
+        assert!(rt.state.settings.form.as_ref().unwrap().scene_feed_bridge_vulkan);
+        rt.click("settings-scene-vulkan-switch");
+        rt.frame(0.0);
+        assert!(!rt.state.settings.form.as_ref().unwrap().scene_feed_bridge_vulkan);
+        assert!(rt.state.settings.dirty());
         reveal(&mut rt, "settings-scene-mip");
         rt.click("settings-scene-mip");
         rt.frame(0.0);
         assert!(rt.popup_menu().is_some(), "the mip bias picker opens");
+        reveal(&mut rt, "settings-scene-game-speed-switch");
+        rt.click("settings-scene-game-speed-switch");
+        rt.frame(0.0);
+        assert!(!rt.state.settings.form.as_ref().unwrap().scene_feed_game_speed);
     }
 
     #[test]
@@ -679,5 +691,49 @@ mod tests {
         let tree = rt.accessibility_tree();
         assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some("From mods")));
         assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Use")));
+    }
+
+    #[test]
+    fn a_cold_scan_shows_its_stage_and_a_partial_progress_bar() {
+        let rt = runtime(fixtures::scene_scanning);
+        let elements = rt.elements();
+        let fill = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("loading-progress-fill"))
+            .expect("loading progress fill");
+        let track = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("loading-progress"))
+            .expect("loading progress track");
+        assert!(fill.rect[2] > 0.0 && fill.rect[2] < track.rect[2], "fill {:?} track {:?}", fill.rect, track.rect);
+        assert!((fill.rect[2] / track.rect[2] - 128.0 / 636.0).abs() < 0.01);
+        assert!(elements.iter().any(|element| element.text.as_deref() == Some("Inspecting installed games")));
+        assert!(elements.iter().any(|element| element.text.as_deref() == Some("128 / 636")));
+
+        let refreshing = runtime(fixtures::scene_refreshing);
+        let strip_fill = refreshing
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("scan-progress-fill"))
+            .expect("refresh progress fill");
+        assert!(strip_fill.rect[2] > 0.0);
+        assert!(refreshing.state.games.len() == 4, "cached rows remain visible during a refresh");
+    }
+
+    #[test]
+    fn finishing_a_background_scan_keeps_the_selected_game_and_unsaved_form() {
+        let mut state = UiState::new(None);
+        fixtures::scene_filtered(&mut state);
+        let selected = state.selected_id.clone().unwrap();
+        let form = state.settings.form.as_mut().unwrap();
+        form.pinned_fps = !form.pinned_fps;
+        let edited = state.settings.form.clone().unwrap();
+        state.scanning = true;
+        state.scan_progress = Some(crate::model::ScanProgress::counted("Inspecting installed games", 10, 20));
+        state.apply_refresh(fixtures::sample_scan());
+        assert_eq!(state.selected_id.as_deref(), Some(selected.as_str()));
+        assert_eq!(state.settings.form.as_ref(), Some(&edited));
+        assert!(!state.scanning);
+        assert!(state.scan_progress.is_none());
     }
 }

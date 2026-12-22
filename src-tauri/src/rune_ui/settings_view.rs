@@ -42,8 +42,8 @@ const DYNAMIC_LIMIT: &[(&str, &str)] = &[
     ("5", "Up to 5x"), ("6", "Up to 6x"),
 ];
 const SCENE_DLSS_MODE: &[(&str, &str)] = &[
-    ("game", "Game's resolution"), ("dlaa", "DLAA"), ("quality", "Quality"),
-    ("balanced", "Balanced"), ("performance", "Performance"), ("ultra_performance", "Ultra Performance"),
+    ("dlaa", "DLAA"), ("quality", "Quality"), ("balanced", "Balanced"),
+    ("performance", "Performance"), ("ultra_performance", "Ultra Performance"),
 ];
 const SCENE_OPTI_MODE: &[(&str, &str)] = &[
     ("auto", "Auto (OptiScaler's ratio)"), ("dlaa", "DLAA"), ("quality", "Quality"),
@@ -672,8 +672,11 @@ fn dlss_presets_section(_state: &UiState, form: &GameSettings, two: bool) -> El 
 
 fn scene_feed_section(state: &UiState, form: &GameSettings, two: bool) -> El {
     let off = !form.scene_feed_enabled;
-    let enabled = toggle_field("settings-scene-enabled", "Scene feed", Some("Adds DLSS, DLAA and Frame Generation in 64-bit DirectX 11 or 12 games that do not ship them. Changes to this switch apply after restarting the game."), form.scene_feed_enabled, false, |s| {
+    let enabled = toggle_field("settings-scene-enabled", "Scene feed", Some("Adds frame generation in 64-bit DirectX 11, DirectX 12 and Vulkan games that do not ship it. RTX cards also get DLSS and DLAA where supported; 2D games use frame generation only. Changes to this switch apply after restarting the game."), form.scene_feed_enabled, false, |s| {
         if let Some(f) = &mut s.settings.form { f.scene_feed_enabled = !f.scene_feed_enabled; }
+    });
+    let vulkan = toggle_field("settings-scene-vulkan", "Vulkan scene feed", Some("Routes Vulkan games through the scene feed, including DirectX 8 and 9 games running on DXVK. Applies at the next game start. Turn it off to leave Vulkan games alone."), form.scene_feed_bridge_vulkan, off, |s| {
+        if let Some(f) = &mut s.settings.form { f.scene_feed_bridge_vulkan = !f.scene_feed_bridge_vulkan; }
     });
     let dlss = toggle_field("settings-scene-dlss", "DLSS Super Resolution / DLAA", Some("Upscale the finished frame with DLSS when the scene feed carries it. Applies while the game runs."), form.scene_feed_dlss, off, |s| {
         if let Some(f) = &mut s.settings.form { f.scene_feed_dlss = !f.scene_feed_dlss; }
@@ -683,7 +686,7 @@ fn scene_feed_section(state: &UiState, form: &GameSettings, two: bool) -> El {
     });
     let dlss_mode = field(
         "DLSS quality",
-        Some("Game's resolution leaves the game's own size alone. DLAA runs at native size; the other modes upscale from a lower resolution."),
+        Some("DLAA runs at the game's own size. The other modes upscale from a lower resolution. Performance is the default for games without their own DLSS setting."),
         select_field(state, "settings-scene-mode", "DLSS quality", &form.scene_feed_dlss_mode, option_label(SCENE_DLSS_MODE, &form.scene_feed_dlss_mode), SCENE_DLSS_MODE, off, |s, value| {
             if let Some(f) = &mut s.settings.form { f.scene_feed_dlss_mode = value.to_string(); }
         }),
@@ -729,14 +732,19 @@ fn scene_feed_section(state: &UiState, form: &GameSettings, two: bool) -> El {
     let taa = toggle_field("settings-scene-taa", "Keep game temporal anti-aliasing", Some("Off skips the game's own temporal anti-aliasing while the scene feed's DLSS runs. On keeps it."), form.scene_feed_game_taa, off, |s| {
         if let Some(f) = &mut s.settings.form { f.scene_feed_game_taa = !f.scene_feed_game_taa; }
     });
+    let game_speed = toggle_field("settings-scene-game-speed", "Hold game at 60 FPS", Some("Keeps games whose physics follow their frame rate at 60 FPS so they do not speed up. Frame generation adds frames on top. Used in games such as Fallout 4 and Skyrim; leave on unless another mod already manages their speed."), form.scene_feed_game_speed, off, |s| {
+        if let Some(f) = &mut s.settings.form { f.scene_feed_game_speed = !f.scene_feed_game_speed; }
+    });
     let content = col().w_full().gap(16.0)
         .child(enabled)
+        .child(vulkan)
         .child(pair(two, dlss, jitter))
         .child(pair(two, dlss_mode, mip_bias))
         .child(pair(two, layer_view, layer_opacity))
         .child(layer_hudless)
         .child(pair(two, opti_mode, upscale_only))
-        .child(pair(two, motion_blur, taa));
+        .child(pair(two, motion_blur, taa))
+        .child(game_speed);
     widgets::section("Scene feed", Some(text("DLSS without a game integration").font(MICRO).color(dim())), content)
 }
 

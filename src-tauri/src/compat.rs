@@ -46,30 +46,35 @@ pub fn classify_with_target(
         if target.bits == 32 {
             notes.push("The scene feed needs a 64-bit game. This executable is 32-bit.".into());
             "unsupported-32"
-        } else if target.modern_dx() {
-            let api = if target.dx12 { "DirectX 12" } else { "DirectX 11" };
+        } else if target.bits == 64 && (target.modern_dx() || target.vulkan) {
+            let api = if target.dx12 {
+                "DirectX 12"
+            } else if target.dx11 {
+                "DirectX 11"
+            } else {
+                "Vulkan"
+            };
             notes.push(format!(
-                "No DLSS Frame Generation files found. MFG Unlocker 1.8 can add DLSS, DLAA and Frame Generation up to 6x through its scene feed in this 64-bit {api} game."
+                "No DLSS Frame Generation files found. MFG Unlocker 1.8.1 can add frame generation through its scene feed in this 64-bit {api} game."
             ));
             if probe.streamline {
                 notes.push("This game already ships Streamline for its own DLSS features. It does not need the separate RTXMFG-Streamline folder.".into());
             } else if has_streamline_folder {
                 notes.push("The RTXMFG-Streamline runtime is present beside the game executable.".into());
+            } else if target.vulkan {
+                notes.push("Vulkan games may not load DirectX proxy names. Start with winmm.dll or dinput8.dll. RTX cards need the RTXMFG-Streamline runtime in the selected mod folder.".into());
             } else {
                 notes.push("RTX cards need the RTXMFG-Streamline runtime for this route. The app can copy it from the mod download when installing.".into());
             }
             "scene-feed"
-        } else if target.bits == 64 && target.vulkan && !target.dx9 && !target.dx10 {
-            notes.push("Vulkan only. The scene feed needs DirectX 11 or 12; XeMFG standalone can still work in some Vulkan games with DLSS upscaling.".into());
-            "vulkan-only"
         } else if target.bits == 64 && (target.dx9 || target.dx10) {
-            notes.push("The scene feed needs DirectX 11 or 12. This game only showed a DirectX 9 or 10 renderer.".into());
+            notes.push("The scene feed supports 64-bit DirectX 11, DirectX 12 and Vulkan games. This game only showed a DirectX 9 or 10 renderer.".into());
             "unsupported-dx9"
         } else if target.bits == 64 {
-            notes.push("This is a 64-bit game. The renderer could not be identified as DirectX 11 or 12 from the executable, but the scene feed is worth trying in 64-bit DirectX 11 or 12 games.".into());
+            notes.push("This is a 64-bit game. The renderer could not be identified as DirectX 11, DirectX 12 or Vulkan from the executable, but the scene feed is worth trying in those games.".into());
             "scene-candidate"
         } else {
-            notes.push("Could not confirm the game is 64-bit DirectX 11 or 12. The scene feed does not support 32-bit, DirectX 9 or Vulkan games; try it in 64-bit DirectX 11 or 12 titles.".into());
+            notes.push("Could not confirm the game is 64-bit. The scene feed supports 64-bit DirectX 11, DirectX 12 and Vulkan games, but not 32-bit or DirectX 9 games.".into());
             "scene-candidate"
         }
     } else {
@@ -91,7 +96,7 @@ pub fn classify_with_target(
         has_frame_gen: probe.frame_gen,
         has_streamline: probe.streamline,
         has_super_res: probe.super_res,
-        has_vulkan: probe.vulkan,
+        has_vulkan: probe.vulkan || target.vulkan,
         has_opti_scaler: probe.optiscaler,
         has_dlss5: probe.dlss5,
         has_streamline_folder,
@@ -221,16 +226,22 @@ mod tests {
         assert_eq!(report.state, "scene-feed");
         assert!(report.has_dx11);
         assert!(!report.has_streamline_folder);
-        assert!(report.notes.iter().any(|note| note.contains("MFG Unlocker 1.8")));
+        assert!(report.notes.iter().any(|note| note.contains("MFG Unlocker 1.8.1")));
 
         std::fs::create_dir_all(game.join(STREAMLINE_DIR)).unwrap();
         std::fs::write(game.join(STREAMLINE_DIR).join("sl.interposer.dll"), b"x").unwrap();
         assert!(classify_with_target(&game, Some(&game), &target).has_streamline_folder);
+        std::fs::remove_dir_all(game.join(STREAMLINE_DIR)).unwrap();
 
         target.bits = 32;
         assert_eq!(classify_with_target(&game, Some(&game), &target).state, "unsupported-32");
         target = crate::gamedir::TargetProbe { bits: 64, vulkan: true, ..Default::default() };
-        assert_eq!(classify_with_target(&game, Some(&game), &target).state, "vulkan-only");
+        let vulkan = classify_with_target(&game, Some(&game), &target);
+        assert_eq!(vulkan.state, "scene-feed");
+        assert!(vulkan.has_vulkan);
+        assert!(vulkan.notes.iter().any(|note| note.contains("Vulkan games may not load DirectX proxy names")));
+        target.bits = 32;
+        assert_eq!(classify_with_target(&game, Some(&game), &target).state, "unsupported-32");
         target = crate::gamedir::TargetProbe { bits: 64, dx12: true, ..Default::default() };
         assert_eq!(classify_with_target(&game, Some(&game), &target).state, "scene-feed");
         let _ = std::fs::remove_dir_all(&root);

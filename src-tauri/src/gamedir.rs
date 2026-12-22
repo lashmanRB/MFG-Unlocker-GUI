@@ -196,9 +196,9 @@ impl TargetProbe {
     }
 }
 
-// The scene feed works from how a 64-bit DirectX 11 or 12 game draws, not from
-// a DLSS integration. A small PE check and the renderer names in the game and
-// its Unity player tell us whether it is worth offering that path.
+// The scene feed works from how a 64-bit DirectX 11, DirectX 12 or Vulkan game
+// draws, not from a DLSS integration. A small PE check and the renderer names in
+// the game and its Unity player tell us whether it is worth offering that path.
 pub fn probe_target(exe_path: Option<&Path>) -> TargetProbe {
     let mut target = TargetProbe::default();
     let Some(exe) = exe_path.filter(|path| path.is_file()) else {

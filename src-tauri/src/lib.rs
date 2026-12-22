@@ -10,6 +10,7 @@ mod nvidia;
 mod portable;
 mod release;
 mod rune_ui;
+mod scan_cache;
 mod settings;
 mod status;
 mod steam;

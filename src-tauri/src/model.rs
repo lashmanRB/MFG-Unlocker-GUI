@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ExeCandidate {
     pub path: String,
@@ -9,7 +9,7 @@ pub struct ExeCandidate {
     pub size_bytes: u64,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CompatReport {
     pub state: String,
@@ -32,7 +32,7 @@ pub struct CompatReport {
     pub nvidia_name: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
     pub name: String,
@@ -63,7 +63,7 @@ pub struct InstallInfo {
     pub streamline: bool,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct GameEntry {
     pub id: String,
@@ -83,14 +83,14 @@ pub struct GameEntry {
     pub library_path: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SteamLibrary {
     pub path: String,
     pub label: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SteamScan {
     pub steam_path: Option<String>,
@@ -99,7 +99,7 @@ pub struct SteamScan {
     pub errors: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub scan: SteamScan,
@@ -107,6 +107,30 @@ pub struct ScanResult {
     pub gpu: GpuInfo,
     // Unix seconds of the NVIDIA game list the reports were matched against.
     pub nvidia_fetched_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub stage: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+impl ScanProgress {
+    pub fn stage(stage: &str) -> Self {
+        Self { stage: stage.to_string(), done: 0, total: 0 }
+    }
+
+    pub fn counted(stage: &str, done: usize, total: usize) -> Self {
+        Self { stage: stage.to_string(), done, total }
+    }
+
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        (self.done as f32 / self.total as f32).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -165,6 +189,7 @@ pub struct GameSettings {
     pub xemfg_block_hudless: bool,
     pub latency_pacing: u32,
     pub scene_feed_enabled: bool,
+    pub scene_feed_bridge_vulkan: bool,
     pub scene_feed_dlss: bool,
     pub scene_feed_jitter: bool,
     pub scene_feed_dlss_mode: String,
@@ -176,6 +201,7 @@ pub struct GameSettings {
     pub scene_feed_layer_view_hudless: bool,
     pub scene_feed_game_motion_blur: bool,
     pub scene_feed_game_taa: bool,
+    pub scene_feed_game_speed: bool,
     pub dlss5: bool,
     pub dlss5_hook_stage: u32,
     pub dlss5_model: u32,
@@ -232,9 +258,10 @@ impl Default for GameSettings {
             xemfg_block_hudless: false,
             latency_pacing: 0,
             scene_feed_enabled: true,
+            scene_feed_bridge_vulkan: true,
             scene_feed_dlss: true,
             scene_feed_jitter: true,
-            scene_feed_dlss_mode: "game".into(),
+            scene_feed_dlss_mode: "performance".into(),
             scene_feed_opti_dlss_mode: "auto".into(),
             scene_feed_opti_upscale_only: false,
             scene_feed_mip_bias: "auto".into(),
@@ -243,6 +270,7 @@ impl Default for GameSettings {
             scene_feed_layer_view_hudless: true,
             scene_feed_game_motion_blur: false,
             scene_feed_game_taa: false,
+            scene_feed_game_speed: true,
             dlss5: false,
             dlss5_hook_stage: 0,
             dlss5_model: 0,

@@ -1,8 +1,8 @@
 # MFG Unlocker GUI
 
-A Windows front end for [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) v1.8, the mod
-that adds DLSS Multi Frame Generation, DLSS and DLAA to games, including 64-bit DirectX 11 and 12
-games that never shipped DLSS.
+A Windows front end for [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) v1.8.1, the mod
+that adds DLSS Multi Frame Generation, DLSS and DLAA to games, including 64-bit DirectX 11,
+DirectX 12 and Vulkan games that never shipped DLSS.
 
 The mod is a proxy DLL: you rename it, copy it beside the game executable and edit a JSON file to
 change a preset. This app does that part. It scans Steam, decides which of your games the mod can
@@ -19,14 +19,15 @@ from the mod's releases and checks the published SHA-256 before copying anything
 - Picks the executable the mod should sit next to. This matters: the mod's files live beside the game
   binary, so an Unreal game ends up in `Binaries\Win64`, not in the game root.
 - Checks for existing DLSS and Streamline files, reads the executable's bitness and renderer
-  names, and separates games with a DLSS Frame Generation integration from 64-bit DirectX 11 or
-  12 games the v1.8 scene feed can serve. NVIDIA's published per-title list is shown beside both.
+  names, and separates games with a DLSS Frame Generation integration from 64-bit DirectX 11,
+  DirectX 12 or Vulkan games the v1.8.1 scene feed can serve. NVIDIA's published per-title list is
+  shown beside both.
 - Carries curated community notes per game, matched by Steam app id: the tweaks and traps other
   players reported for that title, each with a link to its source, plus a shortcut to the mod's
   compatibility issue list.
 - Installs the mod DLL under a proxy name that is free in that folder, takes care of the Bink route
   when a game links Bink video, and refuses to overwrite anything the game ships.
-- Installs the optional `RTXMFG-Streamline` runtime from the v1.8 download for RTX games without
+- Installs the optional `RTXMFG-Streamline` runtime from the v1.8.1 download for RTX games without
   DLSS, and records it as part of that install.
 - Undoes an install completely: removes the DLL, gives the game's own Bink DLL its name back,
   removes a runtime the app added, and restores the mod build that was replaced.
@@ -38,6 +39,9 @@ from the mod's releases and checks the published SHA-256 before copying anything
   to the releases page.
 - One **Refresh** button in the top bar pulls everything again in one go: the mod release, the app
   itself, NVIDIA's per-title list, cover art and the game list.
+- Saves the scanned library in `data\scan-cache.json`. Later launches show that list straight away
+  and check the Steam manifests and app records before reusing it. A refresh, or a changed manifest,
+  shows stage text and a progress bar while folders are inspected.
 - Edits the mod's settings from outside the game: frame-generation mode with Off or a fixed
   multiplier, Dynamic's maximum multiplier, DLSS and DLSS-G presets, pacing, menu and keybinds,
   XeMFG standalone including Block Hudless, and Scene feed controls for DLSS without a game
@@ -66,7 +70,9 @@ are all reversible, and it only writes files it can name.
 1. Take the executable from the [latest release](../../releases/latest) (or build it yourself) and
    put it in a folder you can write to. A Program Files folder needs administrator rights, which the
    app does not ask for.
-2. Run it. The first scan reads your Steam libraries and takes a few seconds on a 600 game library.
+2. Run it. The first scan reads your Steam libraries and shows a progress bar while it checks game
+   folders. Later launches show the saved library immediately and only rescan when something in
+   the manifests or app records changed, or when you press **Refresh**.
 3. The app checks the mod's releases and downloads the current build into `data\release` before you
    install anything.
 4. Pick a game on the left, then press **Install** and choose a proxy name.
@@ -117,11 +123,12 @@ if the folder is renamed or removed.
 ## Compatibility
 
 The app looks for a native DLSS Frame Generation integration first. When one is present it reports
-the existing hook path. When one is absent, v1.8 adds the **scene feed**: MFG Unlocker finds the
-game's depth, motion vectors and camera while it draws, then feeds DLSS, DLAA and Frame Generation
-or XeMFG. That works in 64-bit DirectX 11 and DirectX 12 games across Unity, Unreal Engine and
-other engines, without a per-game profile. The compatibility chips are still a guide, not a
-promise. The runtime status and log after a launch are the real answer.
+the existing hook path. When one is absent, v1.8.1 adds the **scene feed**: MFG Unlocker finds the
+game's depth, motion vectors and camera while it draws, then adds frame generation, and DLSS or
+DLAA where the game's renderer supports it. That works in 64-bit DirectX 11, DirectX 12 and Vulkan
+games across Unity, Unreal Engine and other engines, without a per-game profile. DirectX 9 and
+32-bit games are not supported. 2D games get frame generation only. The compatibility chips are
+still a guide, not a promise. The runtime status and log after a launch are the real answer.
 
 ### The files the mod hooks
 
@@ -133,7 +140,7 @@ The scan looks in the folder of the chosen executable, its parent and its grandp
 | `nvngx_dlssg.dll` or `sl.dlss_g.dll` | the game ships DLSS Frame Generation |
 | `sl.interposer.dll` or `sl.common.dll` | the game ships NVIDIA Streamline |
 | `nvngx_dlss.dll` | DLSS Super Resolution only, no frame generation |
-| `vulkan-1.dll` | a Vulkan runtime is present; the scene feed itself needs DirectX 11 or 12 |
+| `vulkan-1.dll` | a Vulkan runtime is present; v1.8.1 can use the scene feed in a 64-bit Vulkan game |
 | `OptiScaler.ini` or `OptiScaler.dll` | OptiScaler is installed here, which changes the install route |
 
 Frame generation plus Streamline reads as **hooks found**. Frame generation alone reads as
@@ -141,12 +148,12 @@ Frame generation plus Streamline reads as **hooks found**. Frame generation alon
 are not the only route any more.
 
 For a game without DLSS Frame Generation files, the app reads the executable's PE machine field
-(32-bit or 64-bit) and looks for DirectX 11 or 12 renderer names in the executable and, for Unity
-games, in `UnityPlayer.dll` and `GameAssembly.dll`. A 64-bit game with DirectX 11 or 12 reads as
-**scene feed**. A 64-bit game whose renderer cannot be identified reads as **check DX11/12** and is
-still offered: it may be a scene-feed game. A 32-bit executable, a DirectX 9 or 10 game, or a
-Vulkan-only game is labelled with the reason it does not fit the scene feed. All chips have the
-full explanation on hover, and the scene feed block in Overview shows the detected target and
+(32-bit or 64-bit) and looks for DirectX 11, DirectX 12 or Vulkan renderer names in the executable
+and, for Unity games, in `UnityPlayer.dll` and `GameAssembly.dll`. A 64-bit game with one of those
+renderers reads as **scene feed**. A 64-bit game whose renderer cannot be identified reads as
+**check renderer** and is still offered: it may be a scene-feed game. A 32-bit executable or a
+DirectX 9 or 10 game is labelled with the reason it does not fit the scene feed. All chips have
+the full explanation on hover, and the scene feed block in Overview shows the detected target and
 runtime.
 
 The **Compatible** filter includes native frame-generation hooks and scene-feed targets. The
@@ -156,17 +163,19 @@ DLSS DLL to be worth installing now.
 ### Scene feed setup
 
 On an RTX 20, 30, 40 or 50 card, a game without DLSS needs the `RTXMFG-Streamline` folder from the
-v1.8 download, holding `sl.interposer.dll` and its licences. The app extracts that folder from the
+v1.8.1 download, holding `sl.interposer.dll` and its licences. NVIDIA driver 621.24 or newer supplies
+the rest; with an older driver, copy `nvngx_dlssg.dll` and `nvngx_dlss.dll` into that folder as well.
+The app extracts the runtime folder from the
 verified archive along with `MFGUnlocker.dll`. For a recommended RTX scene-feed game, **Include
 Streamline runtime** is ticked in the install card by default. It copies `RTXMFG-Streamline` beside
 the proxy DLL. The checkbox is a choice; untick it to install only the proxy. Undo removes the
 runtime only when this app installed and recorded it. A runtime that was already in the game
 folder is left alone.
 
-AMD and Intel cards do not use DLSS through the scene feed. XeMFG standalone is in the XeMFG
-settings and needs Intel's `libxess_fg.dll` and `libxell.dll` in `RTXMFG-XeSS` beside the mod; the
-app does not supply those files. OptiScaler's FSR, XeSS and DLSS inputs remain OptiScaler's setup
-and are not installed by this app.
+On AMD and Intel cards, v1.8.1 offers XeMFG through OptiScaler or standalone, not DLSS upscaling.
+XeMFG standalone is in the XeMFG settings and needs Intel's `libxess_fg.dll` and `libxell.dll` in
+`RTXMFG-XeSS` beside the mod; the app does not supply those files. OptiScaler's FSR, XeSS and DLSS
+inputs remain OptiScaler's setup and are not installed by this app.
 
 In-game status and log files now live under `MFG-Unlocker` beside the executable. The mod creates
 that folder on its first v1.8 launch and moves files from older versions into it. The app reads and
@@ -311,16 +320,17 @@ It needs Intel's XeSS runtime in `RTXMFG-XeSS` beside the mod; the app does not 
 
 The **Scene feed** section is for games that do not ship DLSS. It is read from and written to the
 `[SceneFeed]` section of the preferences file. **Scene feed** is the master switch; changes to it
-take effect after restarting the game. `Enabled`, `Dlss`, `Jitter`, `DlssMode`, `MipBias`,
-`OptiDlssMode`, `OptiUpscaleOnly`, `LayerView`, `LayerViewOpacity`, `LayerViewHudless`,
-`GameMotionBlur` and `GameTaa` are exposed.
+take effect after restarting the game. `Enabled`, `BridgeVulkan`, `Dlss`, `Jitter`, `DlssMode`,
+`MipBias`, `OptiDlssMode`, `OptiUpscaleOnly`, `LayerView`, `LayerViewOpacity`, `LayerViewHudless`,
+`GameMotionBlur`, `GameTaa` and `GameSpeed` are exposed.
 
 | Setting | Values | What it changes |
 | --- | --- | --- |
 | Scene feed | on, off | Enables scene capture and the DLSS or XeMFG integration in games without a native integration |
+| Vulkan scene feed | on, off | Routes Vulkan games, including DirectX 8 and 9 games on DXVK, through the scene feed. Applies at the next game start. Off leaves Vulkan games alone |
 | DLSS Super Resolution / DLAA | on, off | Runs the scene feed's DLSS on the finished frame |
 | Sub-pixel jitter | on, off | Moves the game's viewport by a fraction of a pixel while DLSS runs; turn off if the picture shakes |
-| DLSS quality | Game's resolution, DLAA, Quality, Balanced, Performance, Ultra Performance | Native DLAA or upscaling from a smaller render. Some games keep their own resolution control |
+| DLSS quality | DLAA, Quality, Balanced, Performance, Ultra Performance | Native DLAA or upscaling from a smaller render. Performance is the default for games without their own DLSS setting |
 | Texture mip bias | Auto, Sharp, Off, -0.50 to -3.00 | Keeps textures sharp at the output size, adds detail with more shimmer, or sets a fixed bias while DLSS upscales |
 | Layer view | Off, Depth, Motion vectors, Vector check, Depth, vectors and picture | Draws what the frame generator receives, over the frame, for diagnosing a bad picture |
 | Layer view opacity | 10% to 100% | Opacity of the diagnostic view over the frame |
@@ -329,9 +339,15 @@ take effect after restarting the game. `Enabled`, `Dlss`, `Jitter`, `DlssMode`, 
 | OptiScaler upscaling only | on, off | Sends the feed to OptiScaler's upscaler without frame generation; set it before launch |
 | Keep game motion blur | on, off | Off leaves out the game's motion blur while the feed runs |
 | Keep game temporal anti-aliasing | on, off | Off skips the game's own temporal anti-aliasing while the feed's DLSS runs |
+| Hold game at 60 FPS | on, off | Holds games whose physics depend on frame rate, such as Fallout 4 and Skyrim, at 60 FPS while generated frames are added on top |
 
-The Scene feed settings use the v1.8 preference names. `RTXMFG-XeSS` and OptiScaler itself are
-still set up separately.
+The Scene feed settings use the v1.8.1 preference names. An older `DlssMode=game` is read as DLAA.
+`RTXMFG-XeSS` and OptiScaler itself are still set up separately.
+
+`BridgeVulkan` and `GameSpeed` are the user-facing v1.8.1 additions. The other new scene-feed keys
+in that release are internal detection controls and diagnostics (`ObserveVulkan`, `PictureLayers`,
+`DepthContents`, `InterfaceStands`); they are not in the mod's menu and are left untouched when this
+app saves your settings.
 
 **DLSS 5** appears once `nvngx_dlssnr.dll` is found beside the executable: the hook stage, model,
 the look strengths, resolution scale, half rate and pass count, plus the preset store. Presets are
@@ -412,6 +428,7 @@ Next to this app's own executable:
 | File | Contents |
 | --- | --- |
 | `data\store.json` | the game list, chosen executables, install and undo metadata |
+| `data\scan-cache.json` | cached library scan: detected executables, renderers, compatibility and cover URLs, checked against Steam manifests and app records |
 | `data\window.json` | last window position, size and maximized state |
 | `data\release\` | downloaded mod builds and the release check cache |
 | `data\backups\` | mod builds kept aside so an update or reinstall can be undone |
@@ -436,9 +453,9 @@ means deleting the exe and its data folder, after undoing the mod from each game
 - For DLSS MFG: an RTX 20, 30, 40 or 50 card. RTX 20 and RTX 30 are experimental in the mod itself
 - Native frame generation needs a Streamline DLSS Frame Generation integration, or one supplied by
   the NVIDIA app. The mod's README and the app's community notes carry the per-game caveats
-- The scene feed needs a 64-bit DirectX 11 or DirectX 12 game and works without a DLSS
-  integration. RTX cards also need the optional `RTXMFG-Streamline` runtime from the v1.8 ZIP.
-  Vulkan, DirectX 9 and 32-bit games are not supported by the scene feed
+- The scene feed needs a 64-bit DirectX 11, DirectX 12 or Vulkan game and works without a DLSS
+  integration. RTX cards also need the optional `RTXMFG-Streamline` runtime from the v1.8.1 ZIP and
+  NVIDIA driver 621.24 or newer. DirectX 9 and 32-bit games are not supported by the scene feed
 - XeSS MFG through OptiScaler works on NVIDIA, AMD and Intel cards, but that route is set up in
   OptiScaler, not here. Standalone XeMFG needs the Intel runtime files under `RTXMFG-XeSS`
 
@@ -465,17 +482,20 @@ The UI is native Rust in `src-tauri/src/rune_ui`, drawn by [Rune](https://github
 
 **The in-game menu never appears.** The chosen proxy name was not loaded by that game. Try another
 free name, `winmm.dll` and `dinput8.dll` are the usual fallbacks. Vulkan games may not load DirectX
-proxy names at all, and a launcher selected as the executable will not load anything the real game
-does. If no `RTXMFG-*.log` shows up in `MFG-Unlocker` beside the executable (or beside it directly
-with an older mod build), the DLL never got loaded.
+proxy names at all; start with `winmm.dll` or `dinput8.dll` there. A launcher selected as the
+executable will not load anything the real game does. If no `RTXMFG-*.log` shows up in
+`MFG-Unlocker` beside the executable (or beside it directly with an older mod build), the DLL never
+got loaded.
 
 **A game without DLSS still shows no DLSS or Frame Generation.** Check the Overview's Scene feed
-block. The game must be 64-bit DirectX 11 or 12. On an RTX card, the install card should show
+block. The game must be 64-bit DirectX 11, DirectX 12 or Vulkan. On an RTX card, the install card should show
 **Include Streamline runtime** ticked for a new install, and Overview should report the runtime as
 present after installing. A game that already ships its own Streamline files does not need the
-copy. In Settings, keep **Scene feed** and **DLSS Super Resolution / DLAA** on. Some games pick
-their own render resolution; use Settings, Scene feed, to choose DLAA or a quality mode. Check
-Diagnostics after launch for the engine, renderer and a log.
+copy, and should have NVIDIA driver 621.24 or newer. In Settings, keep **Scene feed** and **DLSS
+Super Resolution / DLAA** on, and leave **Hold game at 60 FPS** on for games such as Fallout 4 and
+Skyrim whose physics depend on the frame rate. Some games pick their own render resolution; use
+Settings, Scene feed, to choose DLAA or a quality mode. Check Diagnostics after launch for the
+engine, renderer and a log.
 
 **The Frame Generation option is greyed out on an RTX 20 or 30 card.** The game may hide it on those
 cards. Turn on **GPU name override** and restart the game: it reports the card as an RTX 4090, which

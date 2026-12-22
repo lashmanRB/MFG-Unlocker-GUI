@@ -83,7 +83,7 @@ fn entry(
 fn install() -> InstallInfo {
     InstallInfo {
         dll_name: "winmm.dll".to_string(),
-        version: Some("v1.8.0".to_string()),
+        version: Some("v1.8.1".to_string()),
         sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
         bink_backup: None,
         installed_at: unix_now().saturating_sub(24 * 60 * 60),
@@ -123,16 +123,16 @@ pub fn sample_scan() -> ScanResult {
 
 pub fn sample_release() -> ReleaseInfo {
     ReleaseInfo {
-        tag: "v1.8.0".to_string(),
-        name: "MFG Unlocker v1.8.0".to_string(),
+        tag: "v1.8.1".to_string(),
+        name: "MFG Unlocker v1.8.1".to_string(),
         published_at: "2026-12-01T12:00:00Z".to_string(),
-        asset_name: "MFGUnlocker-v1.8.0.zip".to_string(),
+        asset_name: "MFGUnlocker-v1.8.1.zip".to_string(),
         size_bytes: 24_000_000,
         sha256: None,
-        download_url: "https://example.invalid/MFGUnlocker-v1.8.0.zip".to_string(),
-        page_url: "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.0".to_string(),
-        cached_version: Some("v1.8.0".to_string()),
-        cached_dll_path: Some("data\\release\\v1.8.0\\MFGUnlocker.dll".to_string()),
+        download_url: "https://example.invalid/MFGUnlocker-v1.8.1.zip".to_string(),
+        page_url: "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.1".to_string(),
+        cached_version: Some("v1.8.1".to_string()),
+        cached_dll_path: Some("data\\release\\v1.8.1\\MFGUnlocker.dll".to_string()),
     }
 }
 
@@ -197,7 +197,7 @@ pub fn scene_scene_feed(state: &mut UiState) {
     compat.has_dx12 = true;
     compat.has_dx11 = false;
     compat.notes = vec![
-        "No DLSS Frame Generation files found. MFG Unlocker 1.8 can add DLSS, DLAA and Frame Generation up to 6x through its scene feed in this 64-bit DirectX 12 game.".into(),
+        "No DLSS Frame Generation files found. MFG Unlocker 1.8.1 can add frame generation through its scene feed in this 64-bit DirectX 12 game.".into(),
         "RTX cards need the RTXMFG-Streamline runtime for this route. The app can copy it from the mod download when installing.".into(),
     ];
     compat.nvidia_tier = 0;
@@ -245,9 +245,31 @@ fn seed_proxies(state: &mut UiState) {
 pub fn scene_update_available(state: &mut UiState) {
     scene_populated(state);
     let mut release = sample_release();
-    release.tag = "v1.8.1".to_string();
-    release.name = "MFG Unlocker v1.8.1".to_string();
+    release.tag = "v1.8.2".to_string();
+    release.name = "MFG Unlocker v1.8.2".to_string();
     state.release = Some(release);
+}
+
+pub fn scene_scanning(state: &mut UiState) {
+    state.phase = super::state::LoadPhase::Loading;
+    state.scan = None;
+    state.games.clear();
+    state.scanning = true;
+    state.scan_progress = Some(crate::model::ScanProgress::counted(
+        "Inspecting installed games",
+        128,
+        636,
+    ));
+}
+
+pub fn scene_refreshing(state: &mut UiState) {
+    scene_populated(state);
+    state.scanning = true;
+    state.scan_progress = Some(crate::model::ScanProgress::counted(
+        "Inspecting installed games",
+        128,
+        636,
+    ));
 }
 
 pub fn scene_install_replace(state: &mut UiState) {
@@ -332,7 +354,7 @@ pub fn scene_diagnostics(state: &mut UiState) {
         },
     ];
     state.diag.selected_log = Some(state.diag.files[0].path.clone());
-    state.diag.log_text = "[MFG] v1.8.0 loaded, protocol 41\n[MFG] hook stage: present\n[MFG] requested multiplier 4x, applied 4x\n[MFG] NVIDIA profile: MFG Unlocker - Cyberpunk 2077\n[MFG] frame generation active, target 165 fps\n".to_string();
+    state.diag.log_text = "[MFG] v1.8.1 loaded, protocol 41\n[MFG] hook stage: present\n[MFG] requested multiplier 4x, applied 4x\n[MFG] NVIDIA profile: MFG Unlocker - Cyberpunk 2077\n[MFG] frame generation active, target 165 fps\n".to_string();
 }
 
 pub fn scene_bulk_install(state: &mut UiState) {
