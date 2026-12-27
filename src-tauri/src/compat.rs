@@ -112,14 +112,18 @@ pub fn classify_with_target(
 }
 
 pub fn gpu() -> GpuInfo {
-    let names = registry_gpu_names();
+    let names = registry_adapters();
     let chosen = names
         .iter()
-        .find(|name| name.to_ascii_uppercase().contains("NVIDIA"))
+        .find(|(name,_)| name.to_ascii_uppercase().contains("NVIDIA"))
         .or_else(|| names.first());
 
     match chosen {
-        Some(name) => describe_gpu(name),
+        Some((name,version)) => {
+            let mut gpu = describe_gpu(name);
+            gpu.driver = version.as_deref().map(|v| driver_label(name,v));
+            gpu
+        }
         None => describe_gpu(""),
     }
 }
@@ -144,12 +148,24 @@ fn describe_gpu(name: &str) -> GpuInfo {
 
     GpuInfo {
         name: name.to_string(),
+        driver: None,
         family: family.to_string(),
         max_multiplier,
     }
 }
 
-fn registry_gpu_names() -> Vec<String> {
+fn driver_label(name: &str, version: &str) -> String {
+    if name.to_ascii_uppercase().contains("NVIDIA") {
+        let parts: Vec<_> = version.split('.').collect();
+        if parts.len()==4 && parts.iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) && parts[3].len()<=4 {
+            let suffix=format!("{:0>4}",parts[3]);
+            return format!("{}{}.{}",parts[2].chars().last().unwrap(),&suffix[..2],&suffix[2..]);
+        }
+    }
+    version.to_owned()
+}
+
+fn registry_adapters() -> Vec<(String,Option<String>)> {
     let mut names = Vec::new();
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(class) = hklm.open_subkey_with_flags(GPU_CLASS, KEY_READ | KEY_WOW64_64KEY) else {
@@ -169,7 +185,8 @@ fn registry_gpu_names() -> Vec<String> {
         if desc.trim().is_empty() {
             continue;
         }
-        names.push(desc);
+        let version=sub.get_value::<String,_>("DriverVersion").ok().filter(|v| !v.is_empty());
+        names.push((desc,version));
     }
 
     names
@@ -178,6 +195,13 @@ fn registry_gpu_names() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{classify, classify_with_target, describe_gpu, STREAMLINE_DIR};
+
+    #[test]
+    fn driver_versions_follow_vendor_numbering() {
+        assert_eq!(super::driver_label("NVIDIA GeForce", "32.0.16.2101"),"621.01");
+        assert_eq!(super::driver_label("NVIDIA", "32.0.16.52"),"600.52");
+        assert_eq!(super::driver_label("Intel", "32.0.16.2101"),"32.0.16.2101");
+    }
 
     #[test]
     fn super_resolution_alone_reads_as_no_frame_gen() {

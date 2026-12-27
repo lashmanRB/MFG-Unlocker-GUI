@@ -2,8 +2,9 @@
 // "DLSS5-" Crockford base32 code players paste to each other. Ported from the mod's dlss5_presets.h and
 // dlss5_policy.h at v1.7.1; the record ids and ranges there are the contract, so keep them in sync.
 
+use crate::model::GameSettings;
+#[cfg(test)]
 use crate::model::CONTROL_FILE;
-use crate::settings::update_control;
 use serde_json::{Map, Value};
 use std::path::Path;
 
@@ -776,13 +777,46 @@ fn save_store(game_dir: &Path, entries: &[Entry]) -> Result<(), String> {
         .map_err(|error| format!("cannot write {STORE_FILE}: {error}"))
 }
 
-fn current_settings(game_dir: &Path) -> Settings {
-    let map = std::fs::read_to_string(game_dir.join(CONTROL_FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|document| document.as_object().cloned())
-        .unwrap_or_default();
-    Settings::from_control(&map)
+pub(crate) fn extra_fields(map:&Map<String,Value>) -> Map<String,Value> {
+    KEYS.iter().copied().filter(|key|!matches!(*key,"dlss5HookStage"|"dlss5Model"|"dlss5OverallIntensity"|
+        "dlss5StructureIntensity"|"dlss5ToneIntensity"|"dlss5CharacterIntensity"|"dlss5ResolutionScale"|
+        "dlss5ResolutionScaleAuto"|"dlss5Boost"|"dlss5PassCount"))
+        .filter_map(|key|map.get(key).map(|value|(key.to_owned(),value.clone()))).collect()
+}
+
+fn draft_look(form:&GameSettings) -> Settings {
+    let extra=Settings::from_control(&form.dlss5_extra);
+    sanitize(Settings {
+        enabled:form.dlss5,stage:form.dlss5_hook_stage,model:form.dlss5_model,
+        intensity:form.dlss5_overall_intensity,structure:form.dlss5_structure_intensity,
+        tone:form.dlss5_tone_intensity,character:form.dlss5_character_intensity,
+        scale:form.dlss5_resolution_scale,scale_auto:form.dlss5_resolution_scale_auto,
+        boost:form.dlss5_boost,passes:form.dlss5_pass_count,..extra
+    })
+}
+
+pub(crate) fn stage(form:&mut GameSettings,code:&str) -> Result<u32,String> {
+    let preset=decode(code).map_err(decode_message)?;
+    let look=apply(&draft_look(form),&preset.settings);
+    form.dlss5=true;
+    form.dlss5_hook_stage=look.stage;
+    form.dlss5_model=look.model;
+    form.dlss5_overall_intensity=look.intensity;
+    form.dlss5_structure_intensity=look.structure;
+    form.dlss5_tone_intensity=look.tone;
+    form.dlss5_character_intensity=look.character;
+    form.dlss5_resolution_scale=look.scale;
+    form.dlss5_resolution_scale_auto=look.scale_auto;
+    form.dlss5_boost=look.boost;
+    form.dlss5_pass_count=look.passes;
+    let mut map=Map::new();
+    look.into_map(&mut map);
+    form.dlss5_extra=extra_fields(&map);
+    Ok(preset.skipped)
+}
+
+pub(crate) fn draft_code(form:&GameSettings,name:&str) -> String {
+    encode(&draft_look(form),name)
 }
 
 fn full_list() -> String {
@@ -808,12 +842,12 @@ pub fn presets(game_dir: &Path) -> Result<Vec<PresetInfo>, String> {
         .collect())
 }
 
-pub fn save_preset(game_dir: &Path, name: &str) -> Result<PresetInfo, String> {
+pub fn save_preset(game_dir: &Path, name: &str, form:&GameSettings) -> Result<PresetInfo, String> {
     let mut entries = load_store(game_dir)?;
     if readable_count(&entries) >= MAX_PRESETS {
         return Err(full_list());
     }
-    let settings = current_settings(game_dir);
+    let settings = draft_look(form);
     let name = unique_name(&entries, name);
     let code = encode(&settings, &name);
     entries.push(Entry {
@@ -835,8 +869,7 @@ pub fn import(game_dir: &Path, text: &str) -> Result<PresetInfo, String> {
     if readable_count(&entries) >= MAX_PRESETS {
         return Err(full_list());
     }
-    let applied = apply(&current_settings(game_dir), &preset.settings);
-    update_control(game_dir, |map| applied.into_map(map))?;
+    let applied = preset.settings;
     let name = unique_name(&entries, &preset.name);
     let code = encode(&applied, &name);
     entries.push(Entry {
@@ -859,10 +892,6 @@ pub fn delete_preset(game_dir: &Path, name: &str) -> Result<(), String> {
     };
     entries.remove(index);
     save_store(game_dir, &entries)
-}
-
-pub fn export_code(game_dir: &Path) -> Result<String, String> {
-    Ok(encode(&current_settings(game_dir), ""))
 }
 
 #[derive(Clone, Debug)]
@@ -1143,6 +1172,40 @@ pub fn import_from_mods(game_data_dir: &Path, game_dir: &Path) -> Result<ModImpo
     });
     read_ini("OptiScaler.ini", &mut |values| read_optiscaler_nr(values, &mut found));
 
+    store_mod_looks(game_data_dir,found)
+}
+
+pub(crate) fn read_mod_files(paths:&[std::path::PathBuf]) -> Result<String,String> {
+    use std::io::Read;
+    const LIMIT:u64=2*1024*1024;
+    if paths.is_empty() || paths.len()>2 {return Err("Choose ReShade.ini or OptiScaler.ini, or both.".into());}
+    let mut sections=String::new();
+    for path in paths {
+        let name=path.file_name().and_then(|v|v.to_str()).unwrap_or_default();
+        if !name.eq_ignore_ascii_case("ReShade.ini") && !name.eq_ignore_ascii_case("OptiScaler.ini") {
+            return Err("Choose ReShade.ini or OptiScaler.ini.".into());
+        }
+        let mut bytes=Vec::new();
+        std::fs::File::open(path).and_then(|file|file.take(LIMIT+1).read_to_end(&mut bytes))
+            .map_err(|e|format!("Cannot read {name}: {e}"))?;
+        if bytes.len() as u64>LIMIT {return Err(format!("{name} is larger than 2 MiB."));}
+        sections.push_str(decode_mod_ini(&bytes).trim_start_matches('\u{feff}'));
+        sections.push('\n');
+    }
+    Ok(sections)
+}
+
+pub(crate) fn import_sections(data:&Path,source:&str) -> Result<ModImportResult,String> {
+    let values=parse_mod_ini(source);
+    let mut found=Vec::new();
+    read_renodx_dlss(&values,&mut found);
+    read_renodx_dlss5(&values,&mut found);
+    read_optiscaler_nr(&values,&mut found);
+    if found.is_empty() {return Err("No RenoDX DLSS, RenoDX DLSS5 or OptiScaler NR values found.".into());}
+    store_mod_looks(data,found)
+}
+
+fn store_mod_looks(game_data_dir:&Path,found:Vec<FoundMod>) -> Result<ModImportResult,String> {
     let mut entries = load_store(game_data_dir)?;
     let mut added = Vec::new();
     let mut skipped = 0;
@@ -1178,18 +1241,6 @@ pub fn import_from_mods(game_data_dir: &Path, game_dir: &Path) -> Result<ModImpo
         save_store(game_data_dir, &entries)?;
     }
     Ok(ModImportResult { added, skipped, full })
-}
-
-pub fn use_preset(game_data_dir: &Path, name: &str) -> Result<PresetInfo, String> {
-    let entries = load_store(game_data_dir)?;
-    let index = find_name(&entries, name).ok_or_else(|| format!("no preset named \"{name}\""))?;
-    let preset = entries[index].preset.as_ref().ok_or_else(|| format!("no preset named \"{name}\""))?;
-    let applied = apply(&current_settings(game_data_dir), &preset.settings);
-    update_control(game_data_dir, |map| applied.into_map(map))?;
-    Ok(PresetInfo {
-        name: preset.name.clone(),
-        code: preset.code.clone(),
-    })
 }
 
 #[cfg(test)]
@@ -1495,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn import_applies_enables_and_saves_a_line() {
+    fn import_saves_a_line_but_only_apply_changes_the_profile() {
         let game = scratch("import");
         std::fs::write(
             game.join(CONTROL_FILE),
@@ -1506,6 +1557,11 @@ mod tests {
         let code = encode(&sample_look(), "Shared");
         let info = import(&game, &format!("try this {code} cheers")).unwrap();
         assert_eq!(info.name, "Shared");
+        let mut form=crate::settings::read(&game).unwrap();
+        assert!(!form.dlss5);
+        stage(&mut form,&info.code).unwrap();
+        assert!(!crate::settings::read(&game).unwrap().dlss5);
+        assert!(crate::settings::write(&game,&form).unwrap().ok);
 
         let text = std::fs::read_to_string(game.join(CONTROL_FILE)).unwrap();
         let control: Value = serde_json::from_str(&text).unwrap();
@@ -1533,14 +1589,15 @@ mod tests {
         )
         .unwrap();
 
-        let first = save_preset(&game, "Night").unwrap();
-        let second = save_preset(&game, "night").unwrap();
+        let form=crate::settings::read(&game).unwrap();
+        let first = save_preset(&game, "Night",&form).unwrap();
+        let second = save_preset(&game, "night",&form).unwrap();
         assert_eq!(first.name, "Night");
         assert_eq!(second.name, "night (2)");
         assert_eq!(presets(&game).unwrap().len(), 2);
 
         // Export carries the current look with an empty name.
-        let exported = export_code(&game).unwrap();
+        let exported = draft_code(&form,"");
         let preset = decode(&exported).unwrap();
         assert_eq!(preset.name, "");
         assert_eq!(preset.settings.intensity, 0.5);
@@ -1561,7 +1618,7 @@ mod tests {
             entries.push(entry_named(&format!("p{index}")));
         }
         save_store(&game, &entries).unwrap();
-        assert!(save_preset(&game, "one more").is_err());
+        assert!(save_preset(&game, "one more",&GameSettings::default()).is_err());
         assert!(import(&game, &encode(&Settings::default(), "x")).is_err());
         let _ = std::fs::remove_dir_all(&game);
     }
@@ -1743,8 +1800,12 @@ mod tests {
             r#"{"multiplier":3,"dlss5":false,"dlss5OverallIntensity":0.1,"dlss5DebugView":2,"dlss5CompareSplitView":true,"unknownKey":7}"#,
         )
         .unwrap();
-        let used = use_preset(&data, "optiscaler nr").unwrap();
+        let used = presets(&data).unwrap().remove(0);
         assert_eq!(used.name, "OptiScaler NR");
+        let mut form=crate::settings::read(&data).unwrap();
+        stage(&mut form,&used.code).unwrap();
+        assert!(!crate::settings::read(&data).unwrap().dlss5);
+        assert!(crate::settings::write(&data,&form).unwrap().ok);
         let control: Value = serde_json::from_str(&std::fs::read_to_string(data.join(CONTROL_FILE)).unwrap()).unwrap();
         assert_eq!(control["dlss5"], true);
         assert_eq!(control["dlss5Model"], 1);
@@ -1758,7 +1819,7 @@ mod tests {
         assert_eq!(control["dlss5CompareSplitView"], true, "the compare view stays");
         assert_eq!(control["multiplier"], 3);
         assert_eq!(control["unknownKey"], 7);
-        assert!(use_preset(&data, "missing").is_err());
+        assert!(stage(&mut form,"missing").is_err());
         let _ = std::fs::remove_dir_all(&game);
         let _ = std::fs::remove_dir_all(&data);
     }

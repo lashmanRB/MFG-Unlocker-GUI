@@ -55,12 +55,16 @@ struct Meta {
 }
 
 pub fn latest_info(data_dir: &Path, refresh: bool) -> Result<ReleaseInfo, String> {
+    check_info(data_dir,refresh).map(|(info,_)|info)
+}
+
+pub(crate) fn check_info(data_dir:&Path,refresh:bool) -> Result<(ReleaseInfo,Option<String>),String> {
     let cache_path = release_root(data_dir).join(CACHE_FILE);
     let cached = read_cache(&cache_path);
     if !refresh {
         if let Some(cache) = &cached {
             if unix_now().saturating_sub(cache.fetched_at) < CACHE_SECONDS {
-                return Ok(info_for(data_dir, &cache.latest));
+                return Ok((info_for(data_dir, &cache.latest),None));
             }
         }
     }
@@ -75,11 +79,11 @@ pub fn latest_info(data_dir: &Path, refresh: bool) -> Result<ReleaseInfo, String
                 let _ = fs::create_dir_all(release_root(data_dir));
                 let _ = fs::write(&cache_path, text);
             }
-            Ok(info_for(data_dir, &cache.latest))
+            Ok((info_for(data_dir, &cache.latest),None))
         }
         // Being offline must not hide the release the user already has.
         Err(error) => match cached {
-            Some(cache) => Ok(info_for(data_dir, &cache.latest)),
+            Some(cache) => Ok((info_for(data_dir, &cache.latest),Some(error))),
             None => Err(error),
         },
     }
@@ -92,17 +96,28 @@ pub fn ensure_dll(data_dir: &Path, force: bool) -> Result<CachedRelease, String>
             if force {
                 return Err(error);
             }
-            return cached_release(data_dir).ok_or(error);
+            return verify_cache(cached_release(data_dir).ok_or(error)?);
         }
     };
 
+    package(data_dir,&latest,force)
+}
+
+fn verify_cache(cached:CachedRelease) -> Result<CachedRelease,String> {
+    if !sha256_file(&cached.dll_path)?.eq_ignore_ascii_case(&cached.sha256) {
+        return Err("The cached mod DLL does not match the saved checksum. Download the package again.".into());
+    }
+    Ok(cached)
+}
+
+pub(crate) fn package(data_dir:&Path,latest:&ReleaseInfo,force:bool) -> Result<CachedRelease,String> {
     let folder = release_root(data_dir).join(folder_name(&latest.tag)?);
     if !force {
         if let Some(cached) = extracted(&folder, &latest.tag) {
-            return Ok(cached);
+            return verify_cache(cached);
         }
     }
-    download(&latest, &folder)
+    download(latest, &folder)
 }
 
 pub fn cached_release(data_dir: &Path) -> Option<CachedRelease> {
@@ -645,6 +660,8 @@ mod tests {
         let cached = ensure_dll(&dir, false).expect("the extracted release answers");
         assert_eq!(cached.tag, "v9.9.9");
         assert!(cached.dll_path.is_file());
+        fs::write(&cached.dll_path,b"changed after extraction").unwrap();
+        assert!(ensure_dll(&dir,false).unwrap_err().contains("checksum"));
         let _ = fs::remove_dir_all(&dir);
     }
 

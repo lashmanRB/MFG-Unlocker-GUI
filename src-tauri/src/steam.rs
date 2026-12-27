@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use winreg::enums::{KEY_READ, KEY_WOW64_32KEY};
 use winreg::{RegKey, HKCU, HKLM};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SteamApp {
     pub app_id: u32,
     pub name: String,
@@ -169,47 +169,7 @@ fn parse_manifest(text: &str) -> Option<Manifest> {
     })
 }
 
-pub fn installed_apps(libraries: &[PathBuf]) -> Vec<SteamApp> {
-    let mut apps = Vec::new();
-
-    for library in libraries {
-        let steamapps = library.join("steamapps");
-        let entries = match fs::read_dir(&steamapps) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-
-        for entry in entries.flatten() {
-            let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if !file.starts_with("appmanifest_") || !file.ends_with(".acf") {
-                continue;
-            }
-            let text = match fs::read_to_string(entry.path()) {
-                Ok(text) => text,
-                Err(_) => continue,
-            };
-            let Some(manifest) = parse_manifest(&text) else {
-                continue;
-            };
-            // bit 2 (value 4) means the app is fully installed, not still updating
-            if manifest.state_flags & 4 == 0 || manifest.app_id == REDIST_APP_ID {
-                continue;
-            }
-            let install_dir = steamapps.join("common").join(&manifest.install_dir);
-            if !install_dir.is_dir() {
-                continue;
-            }
-            apps.push(SteamApp {
-                app_id: manifest.app_id,
-                name: manifest.name,
-                install_dir,
-                size_on_disk: manifest.size_on_disk,
-            });
-        }
-    }
-
-    apps
-}
+pub(crate) mod source;
 
 pub fn library_label(path: &Path) -> String {
     if same_path(path, &default_steam_path()) || same_path(path, Path::new(DEFAULT_STEAM)) {

@@ -95,11 +95,12 @@ pub fn signature(
     let mut records: Vec<&crate::model::StoredGame> = store.games.iter().collect();
     records.sort_by(|a, b| a.id.cmp(&b.id));
     let mut material = format!(
-        "gui={};cache={CACHE_VERSION};gpu={};family={};max={}\n",
+        "gui={};cache={CACHE_VERSION};gpu={};family={};max={};driver={}\n",
         env!("CARGO_PKG_VERSION"),
         gpu.name,
         gpu.family,
-        gpu.max_multiplier
+        gpu.max_multiplier,
+        gpu.driver.as_deref().unwrap_or_default()
     );
     for row in app_rows {
         material.push_str(&row);
@@ -115,6 +116,9 @@ pub fn signature(
         material.push_str(&format!("nvidia\t{key}\t{name}\t{tier}\n"));
     }
     for record in records {
+        if record.source=="manual" {
+            material.push_str(if Path::new(&record.install_dir).is_dir() {"present\t"} else {"missing\t"});
+        }
         material.push_str(&format!(
             "record\t{}\t{}\t{}\t{}\t{},{}",
             record.id,
@@ -137,11 +141,14 @@ pub fn overlay_installs(result: &mut ScanResult, store: &Store) {
 
 fn overlay(entries: &mut [GameEntry], store: &Store) {
     for entry in entries {
-        entry.install = store
-            .games
-            .iter()
-            .find(|record| record.id == entry.id)
-            .and_then(|record| record.install_info());
+        let record = store.games.iter().find(|record| record.id == entry.id);
+        entry.install = record.and_then(|r| r.install_info());
+        if let Some(record) = record {
+            entry.exe_path.clone_from(&record.exe_path);
+            let work = record.installed_work_dir.as_deref().filter(|_| entry.install.is_some())
+                .or_else(|| record.exe_path.as_deref().and_then(|p| std::path::Path::new(p).parent()?.to_str()));
+            entry.work_dir = work.unwrap_or(&record.install_dir).to_owned();
+        }
     }
 }
 
@@ -206,7 +213,7 @@ mod tests {
                 errors: vec![],
             },
             manual: vec![],
-            gpu: GpuInfo { name: "GPU".into(), family: "ada".into(), max_multiplier: 6 },
+            gpu: GpuInfo { name: "GPU".into(), family: "ada".into(), max_multiplier: 6, driver: None },
             nvidia_fetched_at: Some(99),
         }
     }
@@ -247,7 +254,7 @@ mod tests {
             size_on_disk: 123,
         }];
         let store = Store::default();
-        let gpu = GpuInfo { name: "GPU".into(), family: "ada".into(), max_multiplier: 6 };
+        let gpu = GpuInfo { name: "GPU".into(), family: "ada".into(), max_multiplier: 6, driver: None };
         let mut nvidia = Index {
             entries: vec![crate::nvidia::Entry {
                 name: "One".into(),

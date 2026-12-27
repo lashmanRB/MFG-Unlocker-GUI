@@ -1,6 +1,9 @@
 use crate::model::{ApplyResult, GameSettings, CONTROL_FILE, UI_INI};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
+pub(crate) mod advanced;
+pub(crate) mod import;
+use advanced::HAIR_INI;
 
 // The version the mod writes into its own control file; the parser ignores it.
 const CONTROL_VERSION: u32 = 13;
@@ -54,6 +57,11 @@ pub fn read(game_dir: &Path) -> Result<GameSettings, String> {
         read_preferences(&text, &mut settings);
     }
 
+    let hair = game_dir.join(HAIR_INI);
+    if hair.is_file() {
+        let bytes = std::fs::read(hair).map_err(|e|format!("cannot read {HAIR_INI}: {e}"))?;
+        advanced::read(&ini_entries(&decode_text(&bytes).0),&mut settings,true);
+    }
     Ok(settings)
 }
 
@@ -62,6 +70,10 @@ pub fn write(game_dir: &Path, settings: &GameSettings) -> Result<ApplyResult, St
         return Err(format!("The game folder {} does not exist.", game_dir.display()));
     }
 
+    advanced::validate(settings)?;
+    if ini_values(settings).iter().filter_map(|(_,_,v)|v.as_deref()).any(|v|v.contains(['\r','\n','\0'])) {
+        return Err("A setting contains a line break or null character.".into());
+    }
     let mut warnings = Vec::new();
 
     let control_ok = match write_control(game_dir, settings) {
@@ -75,22 +87,19 @@ pub fn write(game_dir: &Path, settings: &GameSettings) -> Result<ApplyResult, St
         }
     };
 
-    let ini_path = game_dir.join(UI_INI);
-    let ini_ok = match merge_preferences(&ini_path, settings) {
-        Ok(warning) => {
-            warnings.extend(warning);
-            true
+    let mut ok = control_ok;
+    if control_ok {
+        for name in [UI_INI, HAIR_INI] {
+            match merge_preferences(&game_dir.join(name), settings, name==HAIR_INI) {
+                Ok(warning) => warnings.extend(warning),
+                Err(message) => {
+                    warnings.push(format!("{name} was not saved: {message}"));
+                    ok=false;
+                }
+            }
         }
-        Err(message) => {
-            warnings.push(message);
-            false
-        }
-    };
-
-    Ok(ApplyResult {
-        ok: control_ok && ini_ok,
-        warnings,
-    })
+    }
+    Ok(ApplyResult {ok,warnings})
 }
 
 fn read_control(object: &Map<String, Value>, settings: &mut GameSettings) {
@@ -128,6 +137,12 @@ fn read_control(object: &Map<String, Value>, settings: &mut GameSettings) {
         }
     }
 
+    let unsigned = |key:&str| object.get(key).and_then(Value::as_u64).and_then(|n|u32::try_from(n).ok());
+    settings.dlss_quality = unsigned("dlssQuality").filter(|v| *v<=7).unwrap_or(0);
+    settings.dlss_quality_percent = unsigned("dlssQualityPercent").filter(|v|(30..=100).contains(v)).unwrap_or(67);
+    settings.dlss_dynamic_low = unsigned("dlssDynamicLow").filter(|v|(30..=100).contains(v)).unwrap_or(30);
+    settings.dlss_dynamic_high = unsigned("dlssDynamicHigh").filter(|v|(30..=100).contains(v)).unwrap_or(66)
+        .max(50).max(settings.dlss_dynamic_low);
     if let Some(preset) = integer(object, "dlssgPreset") {
         if preset <= 3 {
             // v1.7.1 migrates a saved B to game/driver unless the marker says
@@ -162,11 +177,11 @@ fn read_control(object: &Map<String, Value>, settings: &mut GameSettings) {
         }
     }
     settings.xemfg_standalone = flag(object, "xemfgStandalone");
-    settings.xemfg_frames = integer(object, "xemfgFrames").unwrap_or(2).clamp(2, 6);
     settings.xemfg_dynamic = flag(object, "xemfgDynamic");
+    settings.xemfg_frames = integer(object, "xemfgFrames").unwrap_or(2).clamp(if settings.xemfg_dynamic {2} else {1}, 6);
     settings.xemfg_target_fps = integer(object, "xemfgTargetFps").unwrap_or(0).min(1000);
     settings.xemfg_rounding = integer(object, "xemfgRounding").unwrap_or(1).min(2);
-    settings.xemfg_allow1x = flag(object, "xemfgAllow1x");
+    settings.xemfg_allow1x = !object.contains_key("xemfgAllow1x") || flag(object,"xemfgAllow1x");
     settings.xemfg_target_as_cap = flag(object, "xemfgTargetAsCap");
     settings.xemfg_flip_queue = integer(object, "xemfgFlipQueue").unwrap_or(0).min(2);
     // only 2 means the swap chain takeover; anything else is the automatic route
@@ -187,6 +202,7 @@ fn read_control(object: &Map<String, Value>, settings: &mut GameSettings) {
     settings.dlss5_resolution_scale_auto = flag(object, "dlss5ResolutionScaleAuto");
     settings.dlss5_boost = flag(object, "dlss5Boost");
     settings.dlss5_pass_count = integer(object, "dlss5PassCount").unwrap_or(1).clamp(1, 10);
+    settings.dlss5_extra=crate::dlss5::extra_fields(object);
 }
 
 fn real(object: &Map<String, Value>, key: &str, min: f32, max: f32, fallback: f32) -> f32 {
@@ -198,6 +214,14 @@ fn real(object: &Map<String, Value>, key: &str, min: f32, max: f32, fallback: f3
 
 fn read_preferences(text: &str, settings: &mut GameSettings) {
     let entries = ini_entries(text);
+    advanced::read(&entries,settings,false);
+    if let Some(value)=ini_value(&entries,"FromSoftware","FpsUnlock").or_else(||ini_value(&entries,"EldenRing","FpsUnlock")) {
+        settings.fps_unlock=read_bool(value).unwrap_or(true);
+    }
+    let cap=|section|ini_value(&entries,section,"FrameRateLimit").and_then(|v|v.parse::<u32>().ok()).filter(|n|*n!=0);
+    if ini_value(&entries,"FromSoftware","FrameRateLimit").is_some() || ini_value(&entries,"EldenRing","FrameRateLimit").is_some() {
+        settings.frame_rate_limit=cap("FromSoftware").or_else(||cap("EldenRing")).map_or(0,|n|n.clamp(30,360));
+    }
 
     if let Some(value) = ini_value(&entries, "Overlay", "Language") {
         settings.language = read_language(value);
@@ -245,15 +269,15 @@ fn read_preferences(text: &str, settings: &mut GameSettings) {
             .and_then(read_bool)
             .unwrap_or(fallback)
     };
-    settings.scene_feed_enabled = scene_bool("Enabled", true);
-    settings.scene_feed_bridge_vulkan = scene_bool("BridgeVulkan", true);
-    settings.scene_feed_dlss = scene_bool("Dlss", true);
-    settings.scene_feed_jitter = scene_bool("Jitter", true);
-    settings.scene_feed_opti_upscale_only = scene_bool("OptiUpscaleOnly", false);
-    settings.scene_feed_layer_view_hudless = scene_bool("LayerViewHudless", true);
-    settings.scene_feed_game_motion_blur = scene_bool("GameMotionBlur", false);
-    settings.scene_feed_game_taa = scene_bool("GameTaa", false);
-    settings.scene_feed_game_speed = scene_bool("GameSpeed", true);
+    settings.scene_feed_enabled = scene_bool("Enabled", settings.scene_feed_enabled);
+    settings.scene_feed_bridge_vulkan = scene_bool("BridgeVulkan", settings.scene_feed_bridge_vulkan);
+    settings.scene_feed_dlss = scene_bool("Dlss", settings.scene_feed_dlss);
+    settings.scene_feed_jitter = scene_bool("Jitter", settings.scene_feed_jitter);
+    settings.scene_feed_opti_upscale_only = scene_bool("OptiUpscaleOnly", settings.scene_feed_opti_upscale_only);
+    settings.scene_feed_layer_view_hudless = scene_bool("LayerViewHudless", settings.scene_feed_layer_view_hudless);
+    settings.scene_feed_game_motion_blur = scene_bool("GameMotionBlur", settings.scene_feed_game_motion_blur);
+    settings.scene_feed_game_taa = scene_bool("GameTaa", settings.scene_feed_game_taa);
+    settings.scene_feed_game_speed = scene_bool("GameSpeed", settings.scene_feed_game_speed);
     if let Some(value) = ini_value(&entries, "SceneFeed", "DlssMode") {
         settings.scene_feed_dlss_mode = scene_feed_dlss_mode(value);
     }
@@ -293,6 +317,7 @@ fn scene_feed_mode(value: &str, game: &str) -> String {
 // default for a profile that has not picked a mode yet.
 fn scene_feed_dlss_mode(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
+        "dynamic" => "dynamic",
         "game" | "dlaa" => "dlaa",
         "quality" => "quality",
         "balanced" => "balanced",
@@ -329,7 +354,7 @@ fn scene_layer_view(value: &str) -> String {
 
 fn write_control(game_dir: &Path, settings: &GameSettings) -> Result<Option<String>, String> {
     let path = game_dir.join(CONTROL_FILE);
-    let text = control_json(&path, settings);
+    let text = control_json(existing_control(&path)?, settings);
     if text.len() > CONTROL_MAX_BYTES {
         return Err(format!(
             "the control file would be {} bytes, past the mod's 4096 byte limit, so it was not written",
@@ -342,8 +367,12 @@ fn write_control(game_dir: &Path, settings: &GameSettings) -> Result<Option<Stri
 // The mod keeps keys this app has no business throwing away (xessModel,
 // optiScalerUi and whatever a later build adds), so the saved file is edited,
 // not replaced. Only the keys below are ours.
-fn control_json(path: &Path, settings: &GameSettings) -> String {
-    let mut control = existing_control(path);
+fn control_json(mut control: Map<String,Value>, settings: &GameSettings) -> String {
+    // Undo must also clear preset slots that were absent before the import.
+    for key in crate::dlss5::extra_fields(&control).keys() {control.remove(key);}
+    control.extend(crate::dlss5::extra_fields(&settings.dlss5_extra));
+    let low=settings.dlss_dynamic_low.clamp(30,100);
+    let high=settings.dlss_dynamic_high.clamp(50,100).max(low);
     let (follow_game, mode) = match settings.mode.as_str() {
         "dynamic" => (false, "dynamic"),
         "fixed" => (false, "fixed"),
@@ -369,9 +398,13 @@ fn control_json(path: &Path, settings: &GameSettings) -> String {
             }),
         ),
         ("dlssgPreset", Value::from(settings.dlssg_preset.min(3))),
+        ("dlssQuality", Value::from(if settings.dlss_quality<=7 {settings.dlss_quality} else {0})),
+        ("dlssQualityPercent", Value::from(settings.dlss_quality_percent.clamp(30,100))),
+        ("dlssDynamicLow", Value::from(low)),
+        ("dlssDynamicHigh", Value::from(high)),
         ("dlssgDefaults", Value::from(defaults)),
         ("xemfgStandalone", Value::Bool(settings.xemfg_standalone)),
-        ("xemfgFrames", Value::from(settings.xemfg_frames.clamp(2, 6))),
+        ("xemfgFrames", Value::from(settings.xemfg_frames.clamp(if settings.xemfg_dynamic {2} else {1}, 6))),
         ("xemfgDynamic", Value::Bool(settings.xemfg_dynamic)),
         ("xemfgTargetFps", Value::from(settings.xemfg_target_fps.min(1000))),
         ("xemfgRounding", Value::from(settings.xemfg_rounding.min(2))),
@@ -455,30 +488,12 @@ fn serialize_control(document: &Value) -> String {
     text
 }
 
-// Preset imports edit the same file the settings form does, cap and all.
-pub fn update_control(
-    game_dir: &Path,
-    edit: impl FnOnce(&mut Map<String, Value>),
-) -> Result<(), String> {
-    let path = game_dir.join(CONTROL_FILE);
-    let mut control = existing_control(&path);
-    edit(&mut control);
-    let text = serialize_control(&Value::Object(control));
-    if text.len() > CONTROL_MAX_BYTES {
-        return Err(format!(
-            "the control file would be {} bytes, past the mod's 4096 byte limit, so it was not written",
-            text.len()
-        ));
+fn existing_control(path: &Path) -> Result<Map<String, Value>,String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e|format!("Cannot merge invalid {CONTROL_FILE}: {e}")),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(format!("Cannot read {CONTROL_FILE}: {e}")),
     }
-    replace_file(&path, text.as_bytes()).map(|_| ())
-}
-
-fn existing_control(path: &Path) -> Map<String, Value> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|document| document.as_object().cloned())
-        .unwrap_or_default()
 }
 
 // The control file has a single number: 0 locks to the display refresh rate.
@@ -554,13 +569,32 @@ fn ini_values(settings: &GameSettings) -> Vec<(&'static str, &'static str, Optio
     values
 }
 
-fn merge_preferences(path: &Path, settings: &GameSettings) -> Result<Option<String>, String> {
+fn merge_preferences(path: &Path, settings: &GameSettings, hair:bool) -> Result<Option<String>, String> {
     let (text, encoding) = match std::fs::read(path) {
         Ok(bytes) => decode_text(&bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), IniEncoding::Utf8),
-        Err(error) => return Err(format!("cannot read {UI_INI}: {error}")),
+        Err(error) => return Err(format!("cannot read {}: {error}",path.display())),
     };
-    let merged = merge_ini(&text, &ini_values(settings));
+    let mut existing=GameSettings::default();
+    let mut values=if hair {
+        advanced::read(&ini_entries(&text),&mut existing,true);
+        Vec::new()
+    } else {
+        read_preferences(&text,&mut existing);
+        ini_values(settings)
+    };
+    if !hair && settings.fps_unlock!=existing.fps_unlock {
+        values.push(("FromSoftware","FpsUnlock",Some(on_off(settings.fps_unlock))));
+    }
+    if !hair && settings.frame_rate_limit!=existing.frame_rate_limit {
+        let cap=settings.frame_rate_limit;
+        values.push(("FromSoftware","FrameRateLimit",Some(if cap==0 {0} else {cap.clamp(30,360)}.to_string())));
+        if cap==0 {values.push(("EldenRing","FrameRateLimit",None));}
+    }
+    values.extend(advanced::changes(settings,&existing,hair));
+    if values.is_empty() {return Ok(None);}
+    let merged = merge_ini(&text, &values);
+    if merged==text {return Ok(None);}
     replace_file(path, &encode_text(&merged, encoding))
 }
 
@@ -604,6 +638,7 @@ fn temporary_beside(path: &Path) -> PathBuf {
 #[derive(Clone, Copy)]
 enum IniEncoding {
     Utf8,
+    Utf8Bom,
     Utf16,
 }
 
@@ -618,13 +653,14 @@ fn decode_text(bytes: &[u8]) -> (String, IniEncoding) {
     let text = String::from_utf8_lossy(bytes);
     (
         text.trim_start_matches('\u{feff}').to_string(),
-        IniEncoding::Utf8,
+        if text.starts_with('\u{feff}') { IniEncoding::Utf8Bom } else { IniEncoding::Utf8 },
     )
 }
 
 fn encode_text(text: &str, encoding: IniEncoding) -> Vec<u8> {
     match encoding {
         IniEncoding::Utf8 => text.as_bytes().to_vec(),
+        IniEncoding::Utf8Bom => format!("\u{feff}{text}").into_bytes(),
         IniEncoding::Utf16 => {
             let mut bytes = vec![0xFF, 0xFE];
             for unit in text.encode_utf16() {
@@ -633,6 +669,16 @@ fn encode_text(text: &str, encoding: IniEncoding) -> Vec<u8> {
             bytes
         }
     }
+}
+
+fn split_comment<'a>(key:&str, raw:&'a str) -> (&'a str,&'a str) {
+    if !key.eq_ignore_ascii_case("StreamlinePath") && !key.eq_ignore_ascii_case("CensusDir") {
+        for (index,_) in raw.match_indices([';', '#']) {
+            let before=&raw[..index];
+            if before.ends_with([' ', '\t']) {return raw.split_at(before.trim_end().len());}
+        }
+    }
+    (raw,"")
 }
 
 fn merge_ini(text: &str, values: &[(&str, &str, Option<String>)]) -> String {
@@ -659,15 +705,21 @@ fn merge_ini(text: &str, values: &[(&str, &str, Option<String>)]) -> String {
             .find(|(name, _, _)| name.eq_ignore_ascii_case(section))
         {
             for index in start + 1..*end {
-                let Some((line_key, _)) = lines[index].split_once('=') else {
+                let Some((line_key, old)) = lines[index].split_once('=') else {
                     continue;
                 };
                 if !line_key.trim().eq_ignore_ascii_case(key) {
                     continue;
                 }
                 found = true;
+                let (prior,comment)=split_comment(key,old);
                 match value {
-                    Some(value) => lines[index] = format!("{line_key}={value}"),
+                    Some(value) if prior.trim()==value => (),
+                    Some(value) => {
+                        let spaces=&prior[..prior.len()-prior.trim_start().len()];
+                        lines[index]=format!("{line_key}={spaces}{value}{comment}");
+                    }
+                    None if !comment.is_empty() => lines[index]=comment.trim_start().to_owned(),
                     None => remove.push(index),
                 }
                 break;
@@ -779,7 +831,7 @@ fn ini_entries(text: &str) -> Vec<(String, String, String)> {
             entries.push((
                 section.clone(),
                 key.trim().to_ascii_lowercase(),
-                value.trim().to_string(),
+                split_comment(key.trim(),value).0.trim().to_owned(),
             ));
         }
     }
@@ -1323,6 +1375,125 @@ Thing=7\r\n\
         assert_eq!(settings.scene_feed_layer_view_opacity, 10);
         assert!(settings.scene_feed_game_taa);
         let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn quality_settings_do_not_overwrite_other_upscalers() {
+        let game=scratch("quality-modes");
+        std::fs::write(game.join(CONTROL_FILE),r#"{"futureFlag":17,"xemfgFrames":1,"dlssQualityPercent":72}"#).unwrap();
+        std::fs::write(game.join(UI_INI),"\u{feff}[SceneFeed]\r\nDlssMode = balanced ; retained\r\nOptiDlssMode=quality\r\nOtherFlag=1\r\n").unwrap();
+        let mut profile=read(&game).unwrap();
+        assert_eq!(profile.xemfg_frames,1);
+        assert_eq!(profile.scene_feed_dlss_mode,"balanced");
+        profile.scene_feed_dlss_mode="dynamic".into();
+        profile.dlss_dynamic_low=42;
+        profile.dlss_dynamic_high=78;
+        for mode in 0..=7 {
+            profile.dlss_quality=mode;
+            assert!(write(&game,&profile).unwrap().ok);
+            let back=read(&game).unwrap();
+            assert_eq!(back.dlss_quality,mode);
+            assert_eq!((back.dlss_quality_percent,back.dlss_dynamic_low,back.dlss_dynamic_high),(72,42,78));
+            assert_eq!(back.xemfg_frames,1);
+            assert_eq!(back.scene_feed_dlss_mode,"dynamic");
+            assert_eq!(back.scene_feed_opti_dlss_mode,"quality");
+        }
+        let ini=std::fs::read_to_string(game.join(UI_INI)).unwrap();
+        assert!(ini.starts_with("\u{feff}[SceneFeed]\r\nDlssMode = dynamic ; retained\r\n"));
+        assert!(ini.contains("OtherFlag=1"));
+        assert!(!game.join(HAIR_INI).exists());
+        assert_eq!(existing_control(&game.join(CONTROL_FILE)).unwrap()["futureFlag"],17);
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn quality_and_xemfg_ranges_follow_the_mod() {
+        let game=scratch("dlss-bounds");
+        std::fs::write(game.join(CONTROL_FILE),r#"{"dlssQuality":8,"dlssDynamicLow":87,"dlssDynamicHigh":32,"dlssQualityPercent":101,"xemfgFrames":1,"xemfgDynamic":true}"#).unwrap();
+        let mut form=read(&game).unwrap();
+        assert_eq!((form.dlss_quality,form.dlss_quality_percent,form.dlss_dynamic_low,form.dlss_dynamic_high),(0,67,87,87));
+        assert_eq!(form.xemfg_frames,2);
+        form.dlss_dynamic_low=0;
+        form.dlss_dynamic_high=12;
+        form.dlss_quality_percent=1000;
+        form.scene_feed_opti_dlss_mode="dynamic".into();
+        form.dynamic_lock_to_refresh_rate=false;
+        form.dynamic_custom_target_frame_rate=1;
+        assert!(write(&game,&form).unwrap().ok);
+        let back=read(&game).unwrap();
+        assert_eq!((back.dlss_dynamic_low,back.dlss_dynamic_high,back.dlss_quality_percent),(30,50,100));
+        assert_eq!(back.scene_feed_opti_dlss_mode,"auto");
+        assert_eq!(back.dynamic_target_frame_rate,1);
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn advanced_fields_round_trip_and_reset_in_their_own_files() {
+        let game=scratch("advanced");
+        let hair=game.join(HAIR_INI);
+        std::fs::write(&hair,encode_text("[RtxHair]\r\nUniversal=0\r\n; hand tuned\r\n",IniEncoding::Utf16)).unwrap();
+        let mut form=read(&game).unwrap();
+        for group in advanced::GROUPS {
+            for field in group.fields {
+                let raw=match field.kind {
+                    advanced::Kind::Toggle=>if field.initial=="1" {"off"} else {"on"},
+                    advanced::Kind::Choice(items)=>items.last().unwrap().1,
+                    advanced::Kind::Degrees=>"82.5",
+                    advanced::Kind::Folder=>r"D:\Games\A #1; test",
+                };
+                field.set(&mut form,field.normalize(raw).unwrap());
+            }
+        }
+        assert_eq!(form.advanced.len(),56);
+        assert!(write(&game,&form).unwrap().ok);
+        assert_eq!(read(&game).unwrap().advanced,form.advanced);
+        let bytes=std::fs::read(&hair).unwrap();
+        assert!(bytes.starts_with(&[255,254]));
+        let text=decode_text(&bytes).0;
+        assert!(text.contains("Universal=0\r\n; hand tuned"));
+        assert!(text.contains("SharedVertices=0"));
+        assert!(!std::fs::read_to_string(game.join(UI_INI)).unwrap().contains("SharedVertices"));
+        form.advanced.clear();
+        assert!(write(&game,&form).unwrap().ok);
+        assert!(read(&game).unwrap().advanced.is_empty());
+        assert!(decode_text(&std::fs::read(&hair).unwrap()).0.contains("SharedVertices=1"));
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn legacy_fromsoftware_cap_can_be_cleared() {
+        let game=scratch("fromsoftware");
+        std::fs::write(game.join(UI_INI),"[EldenRing]\nFpsUnlock=0\nFrameRateLimit=900\n[FromSoftware]\nFrameRateLimit=0\n[SceneFeed]\nUnityView=off\n").unwrap();
+        let mut profile=read(&game).unwrap();
+        assert!(!profile.fps_unlock);
+        assert_eq!(profile.frame_rate_limit,360);
+        assert_eq!(profile.advanced["CameraRead"],"0");
+        profile.fps_unlock=true;
+        profile.frame_rate_limit=0;
+        profile.advanced.clear();
+        assert!(write(&game,&profile).unwrap().ok);
+        let back=read(&game).unwrap();
+        assert!(back.fps_unlock);
+        assert_eq!(back.frame_rate_limit,0);
+        assert!(back.advanced.is_empty());
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn corrupt_control_and_invalid_ini_values_are_not_overwritten() {
+        let game=scratch("refuse");
+        let mut form=GameSettings::default();
+        form.advanced.insert("StreamlinePath".into(),"invalid\nForce=1".into());
+        assert!(write(&game,&form).is_err());
+        assert!(!game.join(CONTROL_FILE).exists());
+        form.advanced.clear();
+        let json=game.join(CONTROL_FILE);
+        std::fs::write(&json,"{unfinished").unwrap();
+        assert!(!write(&game,&form).unwrap().ok);
+        assert!(existing_control(&game.join(CONTROL_FILE)).is_err());
+        assert_eq!(std::fs::read_to_string(json).unwrap(),"{unfinished");
+        assert!(!game.join(UI_INI).exists());
+        std::fs::remove_dir_all(game).unwrap();
     }
 
     #[test]

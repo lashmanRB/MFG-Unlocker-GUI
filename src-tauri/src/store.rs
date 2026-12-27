@@ -4,10 +4,15 @@ use std::path::{Path, PathBuf};
 const STORE_FILE: &str = "store.json";
 
 pub fn load(data_dir: &Path) -> Store {
-    let Ok(text) = std::fs::read_to_string(store_path(data_dir)) else {
-        return Store::default();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
+    load_checked(data_dir).unwrap_or_default()
+}
+
+pub(crate) fn load_checked(data_dir:&Path) -> Result<Store,String> {
+    match std::fs::read(store_path(data_dir)) {
+        Ok(bytes)=>serde_json::from_slice(&bytes).map_err(|e|format!("Cannot read the saved library: {e}")),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(Store::default()),
+        Err(e)=>Err(format!("Cannot open the saved library: {e}")),
+    }
 }
 
 pub fn save(data_dir: &Path, store: &Store) -> Result<(), String> {

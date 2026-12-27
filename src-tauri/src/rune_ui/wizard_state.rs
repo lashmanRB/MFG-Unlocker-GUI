@@ -1,302 +1,153 @@
-use rune::{TextEdit, Tx};
-
-use crate::app_core;
+use rune::Tx;
 use crate::model::GameSettings;
+use super::fields::{self,Field,Section};
+use super::state::{UiState,WorkspaceTab};
+use super::{drafts,settings_controls};
 
-use super::state::{ToastTone, UiState};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WizardStep {
-    Mode,
-    Multiplier,
-    Target,
-    Preset,
-    Pacing,
-    Image,
-    Menu,
-    Compat,
-    Debug,
-    Summary,
+#[derive(Clone,Copy,std::fmt::Debug,PartialEq,Eq)]
+pub(super) enum WizardStep {
+    Mode, Multiplier, Target, Preset, Pacing, Quality, Image, Menu, Compat, Debug, Summary,
 }
+use WizardStep::{Mode,Multiplier,Target,Preset,Pacing,Quality,Image,Menu,Compat,Debug,Summary};
 
-pub struct WizardUi {
-    pub game_id: String,
-    pub game_name: String,
-    pub draft: Option<GameSettings>,
-    pub loading: bool,
-    pub error: Option<String>,
+pub(super) struct WizardUi {
     pub step: WizardStep,
-    pub saving: bool,
-    pub ticket: u64,
-    pub custom_fps: TextEdit,
-    pub reflex_fps: TextEdit,
-    pub layout_scale: TextEdit,
+    before: GameSettings,
+    section: Section,
+    review: bool,
+    presets: bool,
 }
+
+const STEPS:[WizardStep;11]=[Mode,Multiplier,Target,Preset,Pacing,Quality,Image,Menu,Compat,Debug,Summary];
 
 impl WizardStep {
-    pub fn short(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
-            WizardStep::Mode => "Mode",
-            WizardStep::Multiplier => "Multiplier",
-            WizardStep::Target => "Target",
-            WizardStep::Preset => "Preset",
-            WizardStep::Pacing => "Pacing",
-            WizardStep::Image => "Image models",
-            WizardStep::Menu => "In-game menu",
-            WizardStep::Compat => "Compatibility",
-            WizardStep::Debug => "Diagnostics",
-            WizardStep::Summary => "Review",
+            Mode=>"Mode", Multiplier=>"Multiplier", Target=>"Target", Preset=>"Preset", Pacing=>"Pacing",
+            Quality=>"DLSS quality", Image=>"Image models", Menu=>"In-game menu", Compat=>"Compatibility",
+            Debug=>"Diagnostics", Summary=>"Review",
         }
     }
 
-    pub fn icon(self) -> &'static str {
-        use super::icons;
+    pub(super) fn copy(self) -> (&'static str,&'static str) {
         match self {
-            WizardStep::Mode => icons::GAUGE,
-            WizardStep::Multiplier => icons::LAYERS,
-            WizardStep::Target => icons::CROSSHAIR,
-            WizardStep::Preset => icons::CPU,
-            WizardStep::Pacing => icons::ACTIVITY,
-            WizardStep::Image => icons::CONTRAST,
-            WizardStep::Menu => icons::KEYBOARD,
-            WizardStep::Compat => icons::WRENCH,
-            WizardStep::Debug => icons::BUG,
-            WizardStep::Summary => icons::CLIPBOARDCHECK,
+            Mode=>("Who chooses the multiplier?","Use the game setting, hold a fixed multiplier or let DLSS-G aim for a target frame rate."),
+            Multiplier=>("How many frames should appear?","The multiplier includes the original frame. At 3x, each rendered frame gets two generated frames."),
+            Target=>("What frame rate should it aim for?","Dynamic adjusts the multiplier to stay near the target."),
+            Preset=>("Which DLSS-G preset?","Use the game or driver default unless you want to test a specific generation model."),
+            Pacing=>("How should frames reach the display?","Sync affects tearing. The Reflex limit caps the frame rate outside Dynamic mode."),
+            Quality=>("What resolution should DLSS use?","For native DLSS, choose a fixed mode, enter a percentage or target a frame rate. Games without DLSS use Scene feed instead."),
+            Image=>("Choose DLSS image models","Super Resolution supports DirectX 11 and 12. Ray Reconstruction requires DirectX 12 without OptiScaler."),
+            Menu=>("Set up the in-game menu","Backspace opens the menu unless you assign another key."),
+            Compat=>("Check GPU compatibility","Leave these at their defaults unless you need an override."),
+            Debug=>("Do you need extra diagnostics?","These switches help investigate timing or rendering issues."),
+            Summary=>("Review your settings","Select a row to edit it. Apply when the profile is ready."),
         }
     }
 
-    pub fn question(self) -> &'static str {
+    fn keys(self) -> &'static [&'static str] {
         match self {
-            WizardStep::Mode => "How should the multiplier be chosen?",
-            WizardStep::Multiplier => "How many generated frames per real frame?",
-            WizardStep::Target => "What frame rate should it aim for?",
-            WizardStep::Preset => "Which Frame Generation preset?",
-            WizardStep::Pacing => "How should frame pacing be handled?",
-            WizardStep::Image => "Which DLSS image models?",
-            WizardStep::Menu => "What should the in-game menu do?",
-            WizardStep::Compat => "Any compatibility switches?",
-            WizardStep::Debug => "Extra diagnostics logging?",
-            WizardStep::Summary => "Review before writing",
+            Mode=>&["mode"], Multiplier=>&["multiplier"], Target=>&["lock-refresh","custom-fps","dynamic-max"],
+            Preset=>&["dlssg"], Pacing=>&["vsync","reflex"],
+            Quality=>&["dlss-quality","dlss-percent","dlss-low","dlss-high","lock-refresh","custom-fps","xemfg-target"],
+            Image=>&["dlss-sr","dlss-rr"], Menu=>&["language","toggle-key","pinned-fps","layout"],
+            Compat=>&["flip","gpu-name"], Debug=>&["interval-logging","generated-debug"], Summary=>&[],
         }
     }
 
-    pub fn intro(self) -> &'static str {
-        match self {
-            WizardStep::Mode => "The one setting that really changes how the game feels.",
-            WizardStep::Multiplier => "2x is the game's own rate. Higher multiplies more and asks more of the card.",
-            WizardStep::Target => "Dynamic mode shifts between multipliers to hold this number.",
-            WizardStep::Preset => "NVIDIA's frame synthesis models. The game's own choice is usually right.",
-            WizardStep::Pacing => "Where the generated frames meet the display.",
-            WizardStep::Image => "These change picture quality rather than performance.",
-            WizardStep::Menu => "Backspace opens the mod's own menu while the game runs.",
-            WizardStep::Compat => "Both only do anything on RTX 30 cards. Leave them unless you are on one.",
-            WizardStep::Debug => "Written to the mod's log for bug reports. Off is right while playing.",
-            WizardStep::Summary => "These values go to the mod's MFG-Unlocker folder beside the game executable.",
+    pub(super) fn fields(self) -> impl Iterator<Item=Field> {
+        self.keys().iter().filter_map(|key|fields::all().iter().find(|f|f.key==*key).copied())
+    }
+
+    pub(super) fn shows(self,f:&GameSettings,field:Field) -> bool {
+        if !self.keys().contains(&field.key) {return false;}
+        if self==Quality {
+            let xe=f.xemfg_standalone && f.xemfg_dynamic;
+            return match field.key {
+                "dlss-percent"=>f.dlss_quality==6,
+                "dlss-low"|"dlss-high"=>f.dlss_quality==7,
+                "lock-refresh"|"custom-fps"=>f.dlss_quality==7 && !xe,
+                "xemfg-target"=>f.dlss_quality==7 && xe,
+                _=>true,
+            };
         }
+        !settings_controls::hidden(f,field)
     }
 }
 
-pub fn visible_steps(draft: &GameSettings) -> Vec<WizardStep> {
-    let mut steps = vec![WizardStep::Mode];
-    if draft.mode == "fixed" {
-        steps.push(WizardStep::Multiplier);
-    }
-    if draft.mode == "dynamic" {
-        steps.push(WizardStep::Target);
-    }
-    steps.extend_from_slice(&[
-        WizardStep::Preset,
-        WizardStep::Pacing,
-        WizardStep::Image,
-        WizardStep::Menu,
-        WizardStep::Compat,
-        WizardStep::Debug,
-        WizardStep::Summary,
-    ]);
-    steps
+pub(super) fn visible_steps(form:&GameSettings) -> Vec<WizardStep> {
+    STEPS.into_iter().filter(|step|match step {
+        Multiplier=>form.mode=="fixed", Target=>form.mode=="dynamic", _=>true,
+    }).collect()
 }
 
-pub fn sync_buffers(wizard: &mut WizardUi) {
-    let Some(draft) = &wizard.draft else { return };
-    wizard
-        .custom_fps
-        .replace_text(draft.dynamic_custom_target_frame_rate.to_string());
-    wizard
-        .reflex_fps
-        .replace_text(draft.reflex_frame_limit_fps.to_string());
-    wizard.layout_scale.replace_text(draft.layout_scale.clone());
-}
-
-pub fn parse_buffers(wizard: &mut WizardUi) {
-    let Some(draft) = &mut wizard.draft else { return };
-    if let Ok(value) = wizard.custom_fps.text.trim().parse::<u32>() {
-        if (30..=1000).contains(&value) {
-            draft.dynamic_custom_target_frame_rate = value;
-        }
-    }
-    if let Ok(value) = wizard.reflex_fps.text.trim().parse::<u32>() {
-        if value <= 1000 {
-            draft.reflex_frame_limit_fps = value;
-        }
-    }
-    draft.layout_scale = wizard.layout_scale.text.trim().to_string();
-}
-
-pub fn open(state: &mut UiState) {
-    let Some(game) = state.selected_game() else { return };
-    let game_id = game.id.clone();
-    let game_name = game.name.clone();
-    state.wizard_ticket = state.wizard_ticket.wrapping_add(1);
-    let ticket = state.wizard_ticket;
-    state.wizard = Some(WizardUi {
-        game_id: game_id.clone(),
-        game_name,
-        draft: None,
-        loading: true,
-        error: None,
-        step: WizardStep::Mode,
-        saving: false,
-        ticket,
-        custom_fps: TextEdit::default(),
-        reflex_fps: TextEdit::default(),
-        layout_scale: TextEdit::default(),
-    });
-    if state.fixture_mode {
+pub(super) fn open(s:&mut UiState) {
+    let ui=&mut s.settings;
+    if ui.saving || ui.game_id!=s.selected_id {return;}
+    s.panel=None;
+    s.tab=WorkspaceTab::Settings;
+    if ui.editor.guide.is_some() {return;}
+    ui.sync_form_from_buffers();
+    let Some(before)=ui.form.clone() else {return};
+    let editor=&mut ui.editor;
+    if let Some(field)=fields::all().iter().find(|f|editor.invalid.contains(f.key)) {
+        editor.select(field.section);
+        editor.search.replace_text(field.label);
         return;
     }
-    let Some(handle) = state.handle.clone() else { return };
-    let _ = rune::task::spawn("read wizard settings", move || {
-        let result = app_core::read_settings(game_id.clone());
-        handle.update_if(move |s: &mut UiState, _tx: &mut Tx| {
-            let Some(wizard) = s.wizard.as_mut() else { return false };
-            if wizard.ticket != ticket {
-                return false;
-            }
-            wizard.loading = false;
-            match result {
-                Ok(draft) => {
-                    wizard.draft = Some(draft);
-                    wizard.error = None;
-                    sync_buffers(wizard);
-                }
-                Err(error) => {
-                    wizard.draft = None;
-                    wizard.error = Some(error);
-                }
-            }
-            true
-        });
-    });
+    editor.guide=Some(WizardUi{step:Mode,before,section:editor.section,review:editor.review,presets:editor.presets});
+    editor.select(Section::Frames);
 }
 
-pub fn close(state: &mut UiState) {
-    if state.wizard.as_ref().is_some_and(|wizard| !wizard.saving) {
-        state.wizard = None;
+pub(super) fn close(s:&mut UiState) {
+    let ui=&mut s.settings;
+    if ui.saving {return;}
+    if let Some(guide)=ui.editor.guide.take() {
+        ui.form=Some(guide.before);
+        ui.editor.select(guide.section);
+        ui.editor.review=guide.review;
+        ui.editor.presets=guide.presets;
+        ui.capture=None;
+        ui.reset_after_revert();
     }
 }
 
-fn step_list(wizard: &WizardUi) -> Vec<WizardStep> {
-    wizard
-        .draft
-        .as_ref()
-        .map(visible_steps)
-        .unwrap_or_else(|| visible_steps(&GameSettings::default()))
+pub(super) fn go(s:&mut UiState,step:WizardStep) {
+    let ui=&mut s.settings;
+    if ui.saving {return;}
+    ui.sync_form_from_buffers();
+    if let Some(guide)=&mut ui.editor.guide {
+        guide.step=step;
+        ui.editor.help=None;
+        ui.capture=None;
+    }
 }
 
-pub fn current_index(wizard: &WizardUi) -> (Vec<WizardStep>, usize) {
-    let steps = step_list(wizard);
-    let index = steps.iter().position(|step| *step == wizard.step).unwrap_or(0);
-    (steps, index)
+pub(super) fn reset(s:&mut UiState) {
+    if s.settings.saving {return;}
+    let defaults=GameSettings::default();
+    for field in STEPS.into_iter().flat_map(WizardStep::fields) {
+        s.settings.set(field,&field.raw(&defaults));
+    }
+    go(s,Mode);
 }
 
-pub fn go(state: &mut UiState, step: WizardStep) {
-    if let Some(wizard) = &mut state.wizard {
-        if !wizard.saving {
-            parse_buffers(wizard);
-            wizard.step = step;
+pub(super) fn advance(s:&mut UiState,tx:&mut Tx,forward:bool) {
+    let ui=&mut s.settings;
+    if ui.saving {return;}
+    ui.sync_form_from_buffers();
+    let (Some(guide),Some(form))=(&ui.editor.guide,&ui.form) else {return};
+    let steps=visible_steps(form);
+    let Some(index)=steps.iter().position(|&step|step==guide.step) else {return};
+    if forward {
+        if let Some(field)=fields::all().iter().find(|f|ui.editor.invalid.contains(f.key)) {
+            if let Some(&step)=steps.iter().find(|step|step.keys().contains(&field.key)) {go(s,step);}
+            tx.scroll_key_to(format!("row-{}",field.key),40.0);
+            return;
         }
-    }
-}
-
-pub fn next(state: &mut UiState) {
-    let Some(wizard) = &mut state.wizard else { return };
-    let (steps, index) = current_index(wizard);
-    if index + 1 < steps.len() {
-        parse_buffers(wizard);
-        wizard.step = steps[index + 1];
-    }
-}
-
-pub fn back(state: &mut UiState) {
-    let Some(wizard) = &mut state.wizard else { return };
-    let (steps, index) = current_index(wizard);
-    if index > 0 {
-        parse_buffers(wizard);
-        wizard.step = steps[index - 1];
-    }
-}
-
-pub fn reset_to_recommended(state: &mut UiState, tx: &mut Tx) {
-    let Some(wizard) = &mut state.wizard else { return };
-    let Some(draft) = &mut wizard.draft else { return };
-    draft.mode = "follow".to_string();
-    draft.multiplier = 2;
-    draft.dynamic_lock_to_refresh_rate = true;
-    draft.dynamic_custom_target_frame_rate = 120;
-    draft.dlssg_preset = 0;
-    draft.vsync_mode = 0;
-    draft.reflex_frame_limit_fps = 0;
-    draft.dlss_sr_preset = 0;
-    draft.dlss_rr_preset = 0;
-    draft.language = "auto".to_string();
-    draft.toggle_key.clear();
-    draft.pinned_fps = false;
-    draft.layout_scale.clear();
-    draft.rtx30_flip_metering = None;
-    draft.gpu_name_override = false;
-    draft.interval_logging = false;
-    draft.generated_only_debug = false;
-    wizard.step = WizardStep::Mode;
-    sync_buffers(wizard);
-    state.push_toast(tx, ToastTone::Ok, "Everything is back to the recommended values");
-}
-
-pub fn save(state: &mut UiState) {
-    let Some(wizard) = &mut state.wizard else { return };
-    if wizard.saving {
-        return;
-    }
-    parse_buffers(wizard);
-    let Some(draft) = wizard.draft.clone() else { return };
-    let game_id = wizard.game_id.clone();
-    let game_name = wizard.game_name.clone();
-    wizard.saving = true;
-    let Some(handle) = state.handle.clone() else { return };
-    let ticket = wizard.ticket;
-    let _ = rune::task::spawn("save wizard settings", move || {
-        let result = app_core::write_settings(game_id.clone(), draft);
-        handle.update_if(move |s: &mut UiState, tx: &mut Tx| {
-            if !s.wizard.as_ref().is_some_and(|wizard| wizard.ticket == ticket) {
-                return false;
-            }
-            match result {
-                Ok(result) => {
-                    s.wizard = None;
-                    super::settings_state::load_settings(s, &game_id);
-                    if let Some(warning) = result.warnings.first() {
-                        s.push_toast(tx, ToastTone::Warn, warning.clone());
-                    } else {
-                        s.push_toast(tx, ToastTone::Ok, format!("Settings saved for {game_name}"));
-                    }
-                }
-                Err(error) => {
-                    if let Some(wizard) = &mut s.wizard {
-                        wizard.saving = false;
-                    }
-                    s.push_toast(tx, ToastTone::Error, format!("Settings were not saved: {error}"));
-                }
-            }
-            true
-        });
-    });
+        if let Some(&step)=steps.get(index+1) {go(s,step);}
+        else if ui.dirty() {drafts::apply(s,tx);}
+        else {ui.editor.guide=None;drafts::overview(s,tx);}
+    } else if index==0 {close(s);}
+    else {go(s,steps[index-1]);}
 }

@@ -159,8 +159,16 @@ pub fn relaunch(exe: &Path) -> Result<(), String> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|error| format!("the new version is in place but the restart failed: {error}"))?;
+        .map_err(|error|restore_after_failure(exe,&error.to_string()))?;
     Ok(())
+}
+
+fn restore_after_failure(exe:&Path,reason:&str) -> String {
+    let old=exe.with_extension(OLD_SUFFIX);
+    match fs::rename(&old,exe) {
+        Ok(())=>format!("Could not start the restart helper: {reason}. The previous executable was restored."),
+        Err(error)=>format!("Restart failed: {reason}. Could not restore {}: {error}. The new version remains in place.",old.display()),
+    }
 }
 
 // A leftover from the update that started this process. Deleting it is best
@@ -183,7 +191,7 @@ fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-fn version_key(text: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn version_key(text: &str) -> Option<(u64, u64, u64)> {
     let trimmed = text.trim().trim_start_matches(['v', 'V']);
     let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
     let mut parts = core.split('.');
@@ -273,6 +281,18 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_restart_helper_restores_original_executable() {
+        let dir=scratch("restart-failure");
+        let exe=dir.join("gui.exe");
+        fs::write(&exe,b"new").unwrap();
+        fs::write(exe.with_extension(OLD_SUFFIX),b"old").unwrap();
+        assert!(restore_after_failure(&exe,"unavailable").contains("was restored"));
+        assert_eq!(fs::read(&exe).unwrap(),b"old");
+        fs::remove_file(exe).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn a_higher_tag_is_newer() {

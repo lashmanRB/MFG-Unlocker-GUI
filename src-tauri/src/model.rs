@@ -36,11 +36,13 @@ pub struct CompatReport {
 #[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
     pub name: String,
+    #[serde(default)]
+    pub driver: Option<String>,
     pub family: String,
     pub max_multiplier: u32,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviousInstall {
     pub version: Option<String>,
@@ -48,7 +50,7 @@ pub struct PreviousInstall {
     pub path: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallInfo {
     pub dll_name: String,
@@ -149,7 +151,7 @@ pub struct ReleaseInfo {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct GameSettings {
     pub mode: String,
     pub multiplier: u32,
@@ -157,6 +159,10 @@ pub struct GameSettings {
     pub dynamic_lock_to_refresh_rate: bool,
     pub dynamic_custom_target_frame_rate: u32,
     pub dynamic_max_multiplier: u32,
+    pub dlss_quality: u32,
+    pub dlss_quality_percent: u32,
+    pub dlss_dynamic_low: u32,
+    pub dlss_dynamic_high: u32,
     pub dlssg_preset: u32,
     pub dlss_sr_preset: u32,
     pub dlss_rr_preset: u32,
@@ -202,6 +208,9 @@ pub struct GameSettings {
     pub scene_feed_game_motion_blur: bool,
     pub scene_feed_game_taa: bool,
     pub scene_feed_game_speed: bool,
+    pub fps_unlock: bool,
+    pub frame_rate_limit: u32,
+    pub advanced: BTreeMap<String,String>,
     pub dlss5: bool,
     pub dlss5_hook_stage: u32,
     pub dlss5_model: u32,
@@ -213,6 +222,8 @@ pub struct GameSettings {
     pub dlss5_resolution_scale_auto: bool,
     pub dlss5_boost: bool,
     pub dlss5_pass_count: u32,
+    #[serde(skip)]
+    pub dlss5_extra: serde_json::Map<String,serde_json::Value>,
     pub has_control_file: bool,
     pub has_ini_file: bool,
 }
@@ -226,6 +237,10 @@ impl Default for GameSettings {
             dynamic_lock_to_refresh_rate: true,
             dynamic_custom_target_frame_rate: 120,
             dynamic_max_multiplier: 0,
+            dlss_quality: 0,
+            dlss_quality_percent: 67,
+            dlss_dynamic_low: 30,
+            dlss_dynamic_high: 66,
             dlssg_preset: 0,
             dlss_sr_preset: 0,
             dlss_rr_preset: 0,
@@ -271,6 +286,9 @@ impl Default for GameSettings {
             scene_feed_game_motion_blur: false,
             scene_feed_game_taa: false,
             scene_feed_game_speed: true,
+            fps_unlock: true,
+            frame_rate_limit: 0,
+            advanced: BTreeMap::new(),
             dlss5: false,
             dlss5_hook_stage: 0,
             dlss5_model: 0,
@@ -282,6 +300,7 @@ impl Default for GameSettings {
             dlss5_resolution_scale_auto: false,
             dlss5_boost: false,
             dlss5_pass_count: 1,
+            dlss5_extra: Default::default(),
             has_control_file: false,
             has_ini_file: false,
         }
@@ -291,6 +310,9 @@ impl Default for GameSettings {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusSummary {
+    #[serde(skip)]
+    pub reported: Option<std::collections::BTreeSet<String>>,
+    pub heartbeat: u64,
     pub age_seconds: u64,
     pub pid: u32,
     pub protocol_version: u32,
@@ -331,6 +353,16 @@ pub struct StatusSummary {
     pub xess_status: String,
 }
 
+impl StatusSummary {
+    pub(crate) fn has(&self, key: &str) -> bool {
+        self.reported.as_ref().is_none_or(|fields|fields.contains(key))
+    }
+
+    pub(crate) fn live(&self) -> bool {
+        self.heartbeat>0 && self.age_seconds < if self.protocol_version>=41 {45} else {5}
+    }
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct LogFile {
@@ -353,6 +385,8 @@ pub struct ProxyOption {
 #[serde(rename_all = "camelCase")]
 pub struct UpdatedGame {
     pub game_id: String,
+    #[serde(skip)]
+    pub install: InstallInfo,
     pub name: String,
     pub from: Option<String>,
     pub to: String,
@@ -361,6 +395,8 @@ pub struct UpdatedGame {
 #[derive(Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoUpdateReport {
+    pub offline:Option<String>,
+    pub package_error:Option<String>,
     pub release: Option<ReleaseInfo>,
     pub downloaded: bool,
     pub updated: Vec<UpdatedGame>,
@@ -417,6 +453,8 @@ impl StoredGame {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
+    #[serde(default)]
+    pub extra_libraries:Vec<String>,
     pub games: Vec<StoredGame>,
     pub cached_release_dir: Option<String>,
     pub cached_release_tag: Option<String>,

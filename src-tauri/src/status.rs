@@ -3,12 +3,26 @@ use serde_json::{Map, Value};
 use std::path::Path;
 
 pub fn read(game_dir: &Path) -> Option<StatusSummary> {
-    let json = std::fs::read_to_string(game_dir.join(STATUS_FILE)).ok()?;
+    read_file(&game_dir.join(STATUS_FILE))
+}
+
+pub(crate) fn read_file(path: &Path) -> Option<StatusSummary> {
+    use std::io::Read;
+    let file=std::fs::File::open(path).ok()?;
+    let mut json=String::new();
+    file.take(2_097_153).read_to_string(&mut json).ok()?;
+    if json.len()>2_097_152 {return None;}
     let document: Value = serde_json::from_str(&json).ok()?;
     let object = document.as_object()?;
 
     let heartbeat = integer(object, &["heartbeat"]);
+    let reported = object.iter().filter(|(_,v)| !v.is_null() && !v.is_array() && !v.is_object())
+        .filter(|(k,v)| !k.ends_with("Milli") && !k.ends_with("Us") && !k.ends_with("Ms")
+            || v.as_u64().is_some() || v.as_str().is_some_and(|s|s.trim().parse::<u64>().is_ok()))
+        .map(|(key,_)|key.clone()).collect();
     Some(StatusSummary {
+        reported: Some(reported),
+        heartbeat,
         // A stale or future heartbeat is still shown, the UI marks it stale.
         age_seconds: crate::release::unix_now().saturating_sub(heartbeat),
         pid: integer(object, &["pid"]) as u32,
@@ -54,8 +68,8 @@ pub fn read(game_dir: &Path) -> Option<StatusSummary> {
 // The status names the requested mode, not a boolean; appliedMode is the
 // fallback for a snapshot that only reported what the game ended up with.
 fn dynamic(object: &Map<String, Value>) -> bool {
-    if let Some(value) = object.get("dynamicMode").and_then(Value::as_bool) {
-        return value;
+    if object.get("dynamicMode").is_some_and(|v|!v.is_null()) {
+        return flag(object,&["dynamicMode"]);
     }
     let mode = text(object, &["mode"]);
     if !mode.is_empty() {
@@ -200,6 +214,9 @@ mod tests {
         assert!(status.dynamic_mode);
         assert_eq!(status.protocol_version, 0);
         assert_eq!(status.real_fps, 0.0);
+        assert!(!status.has("realFpsMilli"));
+        assert!(!status.has("latencyMeanUs"));
+        assert!(!status.live());
         assert_eq!(status.patch_route, "");
         assert!(!status.bridge_ready);
         let _ = std::fs::remove_dir_all(&game);

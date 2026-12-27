@@ -35,18 +35,23 @@ pub fn install(data_dir: &Path, game_dir: &Path, dll_name: &str) -> Result<Insta
     install_with(data_dir, game_dir, dll_name, false)
 }
 
+#[cfg(test)]
 pub fn install_with(
     data_dir: &Path,
     game_dir: &Path,
     dll_name: &str,
     streamline: bool,
 ) -> Result<InstallInfo, String> {
+    install_package(data_dir,game_dir,dll_name,streamline,None)
+}
+
+pub(crate) fn install_package(data_dir:&Path,game_dir:&Path,dll_name:&str,streamline:bool,package:Option<&release::CachedRelease>) -> Result<InstallInfo,String> {
     let name = checked_name(dll_name)?;
     if !game_dir.is_dir() {
         return Err(format!("The game folder {} does not exist.", game_dir.display()));
     }
 
-    let cached = release::ensure_dll(data_dir, false)?;
+    let cached = match package {Some(cached)=>cached.clone(),None=>release::ensure_dll(data_dir,false)?};
 
     // A Bink name belongs to the game's own DLL: move that one aside first so the
     // mod's proxy can load it back under the Hooked name.
@@ -60,7 +65,10 @@ pub fn install_with(
     }
 
     // Updating an older build of the mod keeps it here, so undo can go back to it.
-    let previous = stash_previous(data_dir, game_dir, &target, &name, &cached);
+    let previous = stash_previous(data_dir, game_dir, &target, &name, &cached)?;
+    if previous.is_some() {
+        std::fs::remove_file(&target).map_err(|e| io_message(&e, &target, "cannot replace"))?;
+    }
     let same_build_present = target.is_file();
 
     std::fs::copy(&cached.dll_path, &target).map_err(|error| {
@@ -112,8 +120,7 @@ fn install_streamline(cached: &release::CachedRelease, game_dir: &Path) -> Resul
         .ok_or_else(|| "this mod release does not include the RTXMFG-Streamline runtime; refresh the release and try again".to_string())?;
     let target = game_dir.join(STREAMLINE_DIR);
     let part = game_dir.join(format!("{STREAMLINE_DIR}.gui.part"));
-    let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part)
+    std::fs::create_dir(&part)
         .map_err(|error| format!("cannot create {}: {error}", part.display()))?;
     let result = (|| -> Result<(), String> {
         for entry in std::fs::read_dir(source)
@@ -124,6 +131,7 @@ fn install_streamline(cached: &release::CachedRelease, game_dir: &Path) -> Resul
                 continue;
             }
             let name = entry.file_name();
+            if !runtime_file(&name) { continue; }
             let from = entry.path();
             let to = part.join(&name);
             std::fs::copy(&from, &to)
@@ -145,40 +153,89 @@ fn install_streamline(cached: &release::CachedRelease, game_dir: &Path) -> Resul
     result
 }
 
-pub fn remove_streamline(game_dir: &Path) {
-    let target = game_dir.join(STREAMLINE_DIR);
-    if target.is_dir() {
-        let _ = std::fs::remove_dir_all(target);
+pub(crate) fn runtime_file(name: &std::ffi::OsStr) -> bool {
+    ["sl.interposer.dll", "LICENSE-Streamline.txt", "Streamline-3rd-party-licenses.md"]
+        .iter().any(|allowed| name.eq_ignore_ascii_case(allowed))
+}
+
+// Keep both sides of each rename until the library record is on disk.
+#[derive(Default)]
+pub(crate) struct Moves(Vec<(PathBuf,PathBuf)>);
+
+impl Moves {
+    pub(crate) fn place(&mut self, from: PathBuf, to: PathBuf) -> Result<(), String> {
+        if to.symlink_metadata().is_ok() {return Err(format!("{} is already in use.",to.display()));}
+        std::fs::rename(&from,&to).map_err(|e| io_message(&e,&from,"cannot move"))?;
+        self.0.push((from,to));
+        Ok(())
+    }
+
+    pub(crate) fn take_runtime(&mut self, game: &Path, stage: &Path) -> Result<(), String> {
+        let folder = game.join(STREAMLINE_DIR);
+        if !folder.exists() {return Ok(());}
+        let root = game.canonicalize().map_err(|e| io_message(&e,game,"cannot open"))?;
+        if folder.is_symlink() || folder.canonicalize().ok().and_then(|p|p.parent().map(Path::to_owned)) != Some(root) {
+            return Err("The runtime folder points elsewhere. Check its location before removing it.".into());
+        }
+        for file in std::fs::read_dir(&folder).map_err(|e| io_message(&e,&folder,"cannot read"))? {
+            let file = file.map_err(|e| e.to_string())?;
+            if runtime_file(&file.file_name()) && file.file_type().map_err(|e|e.to_string())?.is_file() {
+                self.place(file.path(),stage.join(file.file_name()))?;
+            }
+        }
+        Ok(())
     }
 }
 
-fn stash_previous(
+pub(crate) fn staged<T>(work: &Path, action: impl FnOnce(&Path, &mut Moves) -> Result<T,String>) -> Result<T,String> {
+    let stage = work.join(".mfg-install.part");
+    std::fs::create_dir(&stage).map_err(|e|io_message(&e,&stage,"cannot prepare"))?;
+    let mut moves = Moves::default();
+    let result = action(&stage,&mut moves);
+    if let Err(error) = &result {
+        let mut failed = Vec::new();
+        for (from,to) in moves.0.into_iter().rev() {
+            if from.symlink_metadata().is_ok() || std::fs::rename(&to,&from).is_err() {
+                failed.push(format!("{} to {}",to.display(),from.display()));
+            }
+        }
+        if !failed.is_empty() {
+            return Err(format!("{error} Could not restore: {}. Recovery files kept in {}.",failed.join(", "),stage.display()));
+        }
+    }
+    let _ = std::fs::remove_dir_all(stage);
+    result
+}
+
+pub(crate) fn stash_previous(
     data_dir: &Path,
     game_dir: &Path,
     target: &Path,
     name: &str,
     cached: &release::CachedRelease,
-) -> Option<PreviousInstall> {
+) -> Result<Option<PreviousInstall>, String> {
     if !target.is_file() {
-        return None;
+        return Ok(None);
     }
-    let sha256 = release::sha256_file(target).ok()?;
+    let sha256 = release::sha256_file(target)?;
     if sha256.eq_ignore_ascii_case(&cached.sha256) {
         // Same build, nothing worth keeping.
-        return None;
+        return Ok(None);
     }
-    let backup = backup_path(data_dir, game_dir, name);
+    let backup = backup_path(data_dir, game_dir, name).with_extension(format!("{sha256}.dll"));
     if let Some(parent) = backup.parent() {
-        std::fs::create_dir_all(parent).ok()?;
+        std::fs::create_dir_all(parent).map_err(|e| io_message(&e, parent, "cannot create"))?;
     }
     // Copy, not rename: the game usually sits on a different volume than the app data.
-    std::fs::copy(target, &backup).ok()?;
-    std::fs::remove_file(target).ok()?;
-    Some(PreviousInstall {
+    std::fs::copy(target, &backup).map_err(|e| io_message(&e, &backup, "cannot save the previous build to"))?;
+    if release::sha256_file(&backup)? != sha256 {
+        return Err("The previous build could not be verified. The current proxy was not replaced.".into());
+    }
+    Ok(Some(PreviousInstall {
         version: None,
         sha256,
         path: backup.to_string_lossy().to_string(),
-    })
+    }))
 }
 
 fn backup_path(data_dir: &Path, game_dir: &Path, name: &str) -> PathBuf {
@@ -196,36 +253,47 @@ fn restore_previous(target: &Path, previous: Option<&PreviousInstall>) {
     }
 }
 
-pub fn uninstall(game_dir: &Path, info: &InstallInfo) -> Result<(), String> {
-    let target = game_dir.join(&info.dll_name);
-    if target.is_file() {
-        std::fs::remove_file(&target)
-            .map_err(|error| io_message(&error, &target, "cannot remove"))?;
+pub(crate) fn verify_proxy(game_dir: &Path, info: &InstallInfo) -> Result<(), String> {
+    let target = game_dir.join(checked_name(&info.dll_name)?);
+    if target.is_symlink() || !release::sha256_file(&target)?.eq_ignore_ascii_case(&info.sha256) {
+        return Err(format!("{} no longer matches the installed mod. Nothing was changed.", info.dll_name));
     }
+    if let Some(name) = bink_backup_name(&info.dll_name) {
+        let backup = game_dir.join(&name);
+        if info.bink_backup.as_ref() != Some(&name) || !backup.is_file() || backup.is_symlink() {
+            return Err(format!("The original game library {name} is missing or unverified. Nothing was changed."));
+        }
+    } else if info.bink_backup.is_some() {
+        return Err("The backup does not belong to this proxy.".into());
+    }
+    Ok(())
+}
 
-    // Put back the build this install replaced, if there was one.
-    let mut restored = false;
-    if let Some(previous) = &info.previous {
-        let kept = Path::new(&previous.path);
-        if kept.is_file() {
-            std::fs::copy(kept, &target)
-                .map_err(|error| io_message(&error, &target, "cannot restore the older build to"))?;
-            let _ = std::fs::remove_file(kept);
-            if let Some(folder) = kept.parent() {
-                let _ = std::fs::remove_dir(folder);
+#[cfg(test)]
+fn uninstall(game_dir: &Path, info: &InstallInfo) -> Result<(), String> {
+    uninstall_with(game_dir,info,|| Ok(()))
+}
+
+pub(crate) fn uninstall_with(game_dir: &Path, info: &InstallInfo, commit: impl FnOnce() -> Result<(),String>) -> Result<(), String> {
+    let target = game_dir.join(checked_name(&info.dll_name)?);
+    if !target.exists() && info.previous.is_none() && info.bink_backup.is_none() {return Ok(());}
+    verify_proxy(game_dir, info)?;
+    staged(game_dir, |stage,moves| {
+        let part = stage.join("restore.proxy");
+        if let Some(previous) = &info.previous {
+            std::fs::copy(&previous.path,&part).map_err(|e| io_message(&e,&part,"cannot copy the saved build to"))?;
+            if !release::sha256_file(&part)?.eq_ignore_ascii_case(&previous.sha256) {
+                return Err("The saved build does not match its checksum. The current mod was kept.".into());
             }
-            restored = true;
         }
-    }
-
-    if let Some(backup_name) = &info.bink_backup {
-        let backup = game_dir.join(backup_name);
-        if backup.is_file() && !restored {
-            std::fs::rename(&backup, game_dir.join(&info.dll_name)).map_err(|error| {
-                io_message(&error, &backup, "cannot put the game's DLL back from")
-            })?;
-        }
-    }
+        moves.place(target.clone(),stage.join("previous.proxy"))?;
+        if info.previous.is_some() {moves.place(part,target)?;}
+        else if let Some(name) = &info.bink_backup {moves.place(game_dir.join(name),target)?;}
+        if info.streamline {moves.take_runtime(game_dir,stage)?;}
+        commit()
+    })?;
+    if let Some(previous) = &info.previous {let _ = std::fs::remove_file(&previous.path);}
+    if info.streamline {let _ = std::fs::remove_dir(game_dir.join(STREAMLINE_DIR));}
     Ok(())
 }
 
@@ -304,7 +372,7 @@ fn file_size(path: &Path) -> u64 {
 
 // The mod's own DLL carries its product and file names as plain and UTF-16
 // strings, which tells it apart from a game file holding the same name.
-fn is_mod_image(path: &Path) -> bool {
+pub(crate) fn is_mod_image(path: &Path) -> bool {
     if file_size(path) > MARKER_SCAN_LIMIT {
         return false;
     }
@@ -444,7 +512,8 @@ mod tests {
         let info = install_with(&existing, &existing_game, "version.dll", true).unwrap();
         assert!(!info.streamline);
         assert_eq!(fs::read(existing_game.join(STREAMLINE_DIR).join("sl.interposer.dll")).unwrap(), b"user's own");
-        remove_streamline(&game);
+        staged(&game, |stage,moves| moves.take_runtime(&game,stage)).unwrap();
+        fs::remove_dir(&target).unwrap();
         assert!(!game.join(STREAMLINE_DIR).exists());
         fs::remove_dir_all(&source).unwrap();
         assert!(install_with(&data, &game, "version.dll", true).is_err());

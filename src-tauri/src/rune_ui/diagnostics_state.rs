@@ -1,13 +1,30 @@
 use std::time::{Duration, Instant};
 
-use rune::Tx;
+use rune::{FileDialogOptions, TextEdit, Tx};
 
 use crate::app_core;
 use crate::model::{LogFile, StatusSummary};
 
 use super::state::{ToastTone, UiState};
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub(super) enum Page {
+    #[default]
+    Overview,
+    Details,
+    Excerpt,
+    Live,
+    Runtime,
+    Latency,
+    Logs,
+}
+
 pub struct DiagnosticsUi {
+    pub back_to_mod: bool,
+    pub trend: Vec<(u64,f32,f32)>,
+    pub page: Page,
+    pub search: TextEdit,
+    pub external: Option<std::path::PathBuf>,
     pub game_id: Option<String>,
     pub active: bool,
     pub pending: bool,
@@ -31,6 +48,11 @@ pub struct DiagnosticsUi {
 impl Default for DiagnosticsUi {
     fn default() -> Self {
         Self {
+            trend: Vec::new(),
+            back_to_mod: false,
+            page: Page::Overview,
+            search: TextEdit::default(),
+            external: None,
             game_id: None,
             active: false,
             pending: false,
@@ -53,8 +75,85 @@ impl Default for DiagnosticsUi {
     }
 }
 
-pub fn activate(state: &mut UiState) {
+impl DiagnosticsUi {
+    pub(super) fn observe(&mut self, status: StatusSummary) {
+        if self.status.as_ref().is_none_or(|last|last.pid!=status.pid || last.protocol_version!=status.protocol_version)
+            || self.trend.last().is_some_and(|p|status.heartbeat.abs_diff(p.0)>90) || !status.live() {
+            self.trend.clear();
+        }
+        if status.live() && status.has("realFpsMilli") && status.has("dlssFpsMilli")
+            && self.trend.last().is_none_or(|p|p.0<status.heartbeat) {
+            self.trend.push((status.heartbeat,status.real_fps,status.dlss_fps));
+            if self.trend.len()>30 {self.trend.remove(0);}
+        }
+        self.status=Some(status);
+        self.status_error=None;
+    }
+}
+
+pub fn activate(state: &mut UiState, page:Page) {
+    state.diag.page=page;
+    state.diag.search.replace_text("");
+    state.sessions.cursor=None;
     state.diag.pending = true;
+}
+
+pub fn disconnect(state:&mut UiState) {
+    state.diag.status_ticket=state.diag.status_ticket.wrapping_add(1);
+    state.diag.external=None;
+    state.diag.trend.clear();
+    state.diag.status=None;
+    state.diag.status_error=None;
+    state.diag.status_loading=false;
+    state.diag.pending=true;
+}
+
+pub fn choose_status(state: &mut UiState, tx:&mut Tx) {
+    if state.fixture_mode {return;}
+    let options=FileDialogOptions {title:"Open status file".into(),add_to_recent:false,..FileDialogOptions::default()}.filter("Mod status", &["json"]);
+    tx.open_file(options,|s:&mut UiState,result,_| match result {
+        Ok(Some(path))=>{
+            disconnect(s);
+            s.diag.external=Some(path);
+        }
+        Ok(None)=>(),
+        Err(e)=>s.diag.status_error=Some(e.to_string()),
+    });
+}
+
+pub fn choose_logs(state: &mut UiState, tx:&mut Tx) {
+    if state.fixture_mode {return;}
+    let options=FileDialogOptions {title:"Open logs".into(),add_to_recent:false,..FileDialogOptions::default()}.filter("Session logs", &["log","txt"]);
+    tx.open_files(options,|s:&mut UiState,result,_| {
+        let paths=match result {
+            Ok(Some(paths))=>paths,
+            Ok(None)=>return,
+            Err(error)=>{s.diag.files_error=Some(error.to_string());return;}
+        };
+        let Some(handle)=s.handle.clone() else {return};
+        s.diag.files_ticket=s.diag.files_ticket.wrapping_add(1);
+        let ticket=s.diag.files_ticket;
+        s.diag.files_loading=true;
+        s.diag.files_error=None;
+        let task=rune::task::spawn("Inspect selected logs",move || {
+            let mut files: Vec<_>=paths.into_iter().filter_map(|path| {
+                let info=path.metadata().ok()?;
+                if !info.is_file() {return None;}
+                Some(LogFile {name:path.file_name()?.to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),size_bytes:info.len(),
+                    modified:info.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()})
+            }).collect();
+            files.sort_by_key(|file|std::cmp::Reverse(file.modified));
+            handle.update_if(move |s:&mut UiState,_:&mut Tx| {
+                if ticket!=s.diag.files_ticket {return false;}
+                s.diag.files_loading=false;
+                s.diag.files=files;
+                if let Some(first)=s.diag.files.first() {open_log(s,first.path.clone());}
+                else {s.diag.files_error=Some("Could not read the selected files.".into());}
+                true
+            });
+        });
+        if task.is_err() {s.diag.files_loading=false;s.diag.files_error=Some("Could not start the log reader.".into());}
+    });
 }
 
 fn start_status(state: &mut UiState) {
@@ -68,8 +167,12 @@ fn start_status(state: &mut UiState) {
     state.diag.status_loading = true;
     state.diag.next_status = Some(Instant::now() + Duration::from_secs(2));
     let gid = game_id.clone();
-    let _ = rune::task::spawn("read mod status", move || {
-        let result = app_core::read_status(gid.clone());
+    let external=state.diag.external.clone();
+    let task = rune::task::spawn("read mod status", move || {
+        let result = if let Some(path)=&external {
+            crate::status::read_file(path).filter(|v|v.heartbeat>0).map(Some)
+                .ok_or_else(||"Choose a status JSON under 2 MiB with a heartbeat. Retrying in 2 seconds.".to_owned())
+        } else { app_core::read_status(gid.clone()) };
         handle.update_if(move |s: &mut UiState, _tx: &mut Tx| {
             if s.diag.status_ticket != ticket || s.selected_id.as_deref() != Some(gid.as_str()) {
                 return false;
@@ -77,18 +180,22 @@ fn start_status(state: &mut UiState) {
             s.diag.status_loading = false;
             match result {
                 Ok(Some(status)) => {
-                    s.diag.status = Some(status);
-                    s.diag.status_error = None;
+                    if external.is_none() {
+                        if let Some(run)=s.sessions.runs.get_mut(&gid) {run.observe(&status);}
+                    }
+                    s.diag.observe(status);
                 }
                 Ok(None) => {
+                    s.diag.trend.clear();
                     s.diag.status = None;
                     s.diag.status_error = None;
                 }
-                Err(error) => s.diag.status_error = Some(error),
+                Err(error) => {s.diag.trend.clear(); s.diag.status=None; s.diag.status_error = Some(error);}
             }
             true
         });
     });
+    if let Err(e)=task {state.diag.status_loading=false;state.diag.status_error=Some(e.to_string());}
 }
 
 fn start_log_files(state: &mut UiState) {
@@ -131,6 +238,7 @@ fn start_log_files(state: &mut UiState) {
 }
 
 pub fn open_log(state: &mut UiState, path: String) {
+    state.diag.search.replace_text("");
     let Some(handle) = state.handle.clone() else { return };
     state.diag.log_ticket = state.diag.log_ticket.wrapping_add(1);
     let ticket = state.diag.log_ticket;
@@ -178,6 +286,10 @@ pub fn poll(state: &mut UiState, tx: &mut Tx) -> bool {
     }
     let game_id = selected.unwrap_or_default();
     if !state.diag.active || state.diag.game_id.as_deref() != Some(game_id.as_str()) {
+        disconnect(state);
+        state.diag.files_ticket=state.diag.files_ticket.wrapping_add(1);
+        state.diag.log_ticket=state.diag.log_ticket.wrapping_add(1);
+        state.diag.log_loading=false;
         state.diag.active = true;
         state.diag.game_id = Some(game_id.clone());
         state.diag.status = None;
@@ -205,5 +317,5 @@ pub fn poll(state: &mut UiState, tx: &mut Tx) -> bool {
         start_status(state);
     }
     tx.wake_after(Duration::from_millis(2000));
-    true
+    false
 }

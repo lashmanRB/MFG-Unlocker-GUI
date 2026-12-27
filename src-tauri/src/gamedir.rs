@@ -1,7 +1,6 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
 pub struct FoundExe {
@@ -358,30 +357,6 @@ fn scan_dlls(dir: &Path, probe: &mut DllProbe) {
             "nvngx_dlssnr.dll" => probe.dlss5 = true,
             _ => {}
         }
-    }
-}
-
-pub fn check_folder_writable(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    let probe = dir.join(format!(
-        "mfg-write-probe-{}-{}.tmp",
-        std::process::id(),
-        stamp
-    ));
-
-    match fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "mfg-unlocker-gui"
-version = "2.0.3"
+version = "2.1.0"
 description = "Companion app for MFG Unlocker"
 authors = ["lashman"]
 edition = "2021"
@@ -17,7 +17,11 @@ reqwest = { version = "0.12", features = ["json", "blocking"] }
 zip = "5.0.1"
 sha2 = "0.10.9"
 winreg = "0.56.0"
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe288ae75df835adb6328c0458299d6d9b78db2b", features = ["native-file-dialog", "png"] }
+rune = { git = "https://github.com/anomalyco/rune", features = ["native-file-dialog", "png"] }
+
+[build-dependencies]
+reqwest = { version = "0.12", features = ["blocking"] }
+sha2 = "0.10.9"
 
 [profile.release]
 codegen-units = 1

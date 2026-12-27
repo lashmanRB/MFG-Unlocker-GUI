@@ -1,35 +1,53 @@
 use rune::{
-    Align, Cx, El, FileDialogOptions, Link, LinkPaint, PointerPress, PopupItem, PopupMenu,
-    ScrollSpec, Side, Span, SurfaceFit, Tx, col, el, hairline, row, text, text_input,
+    Align, Cx, El, PointerPress, PopupItem, PopupMenu,
+    ScrollSpec, Span, SurfaceFit, Tx, col, el, hairline, row, text, text_input,
 };
 
-use std::path::Path;
-
-use crate::model::{GameEntry, ProxyOption, MOD_DATA_DIR};
-
-use super::format::{
-    format_bytes, format_gigabytes, initials, library_label, middle_truncate, relative_time,
-};
-use super::diagnostics_state;
+use crate::model::{GameEntry, ProxyOption};
+use super::format::{initials, library_label};
+use super::dashboard;
+use super::picker::{self,Picker,Trigger};
 use super::diagnostics_view;
 use super::bulk_state;
 use super::bulk_view;
 use super::icons;
-use super::notes;
+use super::library;
+use super::desk;
 use super::state::{
-    InstallDialogMode, LoadPhase, PendingIntent, RailFilter, ToastTone, UiState, WorkspaceTab,
+    InstallDialogMode, LoadPhase, Panel, PendingIntent, RailFilter, Sort, ToastTone, UiState, WorkspaceTab,
 };
 use super::settings_state;
 use super::settings_view;
 use super::theme::*;
 use super::widgets::{self, ButtonKind, Tone};
-use super::wizard_view;
 
 pub fn view(state: &UiState, cx: &mut Cx<UiState>) -> El {
-    cx.zoom(state.zoom);
+    let scale=state.zoom.min(state.zoom_limit);
+    cx.zoom(scale);
+    let system_still=cx.system_reduced_motion();
+    state.reveal.system_still.set(system_still);
+    cx.reduced_motion(system_still || state.prefs.still);
+    cx.default_transition(rune::Transition::none());
     let (width, height) = cx.window_size();
+    let still=system_still || state.prefs.still;
+    cx.help_look(rune::HelpLook::system(true).fill(c("#272e39")).ink(ink()).ring(1.0,c("#414a59"))
+        .radius(6.0).padding(10.0,6.0).font(BODY_12.lh(17.0)).max_width(Some(320.0_f32.min(width*0.85)))
+        .gap(7.0).margin(8.0).delay(0.47).fade(if still {0.0} else {0.54},if still {0.0} else {0.51},1.0));
     let compact = width < 700.0;
-    let rail_w = if compact { 190.0 } else if width < 920.0 { 248.0 } else { 312.0 };
+    let visible=state.visible_indices();
+    let no_matches=visible.is_empty() && !state.games.is_empty();
+    let hide_library = width <= 660.0 && state.tab == WorkspaceTab::Settings && state.selected_game().is_some() && !no_matches;
+    let rail_w = if hide_library { 0.0 } else if compact { 190.0 } else if width <= 900.0 { 249.0 } else if width<=1080.0 {265.0} else { (width * 0.247).clamp(286.0,390.0).round()-1.0 };
+    let short=width>900.0 && height<760.0;
+    let top = if compact { 52.0 } else if short {53.0} else { (height * 0.076).clamp(58.0,70.0).round()-1.0 };
+    let bottom=if short {31.0} else {(height*0.047).clamp(35.0,46.0).round()-1.0};
+    let row_height=if short {40.0} else {(height*0.055).clamp(42.0,54.0).round()};
+    cx.titlebar_height(top * scale);
+    // Rune paints the window buttons after the modal backdrop.
+    let shaded = state.panel.is_some() || state.tab == WorkspaceTab::Diagnostics
+        || state.bulk.is_some() || state.app_update.is_some() || state.pending_intent.is_some()
+        || state.install_dialog != InstallDialogMode::None;
+    cx.caption_color(if shaded {c("#41454d")} else {ink()});
 
     let base = row()
         .key("base")
@@ -41,7 +59,7 @@ pub fn view(state: &UiState, cx: &mut Cx<UiState>) -> El {
                 .w_full()
                 .h_full()
                 .min_h(0.0)
-                .child(topbar(state, compact))
+                .child(super::preferences_view::texture(topbar(state,width,top,cx.chrome_insets().trailing),state.prefs.grain,160.0))
                 .child(hairline(line()).w_full())
                 .child(scan_status(state, width, compact))
                 .child(
@@ -49,8 +67,8 @@ pub fn view(state: &UiState, cx: &mut Cx<UiState>) -> El {
                         .w_full()
                         .grow(1.0)
                         .min_h(0.0)
-                        .child(rail(state, rail_w))
-                        .child(el().w(1.0).h_full().fill(line()))
+                        .child(if hide_library {el().key("rail-hidden").w(0.0)} else {super::preferences_view::texture(rail(state,rail_w,row_height,visible),state.prefs.grain,160.0)})
+                        .child(el().w(if hide_library {0.0} else {1.0}).h_full().fill(line()))
                         .child(
                             col()
                                 .grow(1.0)
@@ -58,64 +76,57 @@ pub fn view(state: &UiState, cx: &mut Cx<UiState>) -> El {
                                 .h_full()
                                 .min_w(0.0)
                                 .min_h(0.0)
-                                .child(workspace(state, cx, rail_w, compact))
-                                .child(hairline(line()).w_full())
-                                .child(footer(state, compact)),
+                                .disabled(no_matches).opacity(if no_matches {0.45} else {1.0})
+                                .child(super::preferences_view::texture(workspace(state,cx,rail_w,compact),state.prefs.grain,160.0)),
                         ),
-                ),
+                )
+                .child(hairline(line()).w_full())
+                .child(super::preferences_view::texture(footer(state,compact,bottom),state.prefs.grain,160.0)),
         );
+    let menu_visible=state.picker.is_some();
     let mut root = col()
         .key("root")
+        .hover_motion_within(super::motion::HOVER,super::motion::HOVER)
         .w_full()
         .h_full()
         .on_button(|s: &mut UiState, button, tx: &mut Tx| {
             settings_state::capture_button(s, button, tx)
         })
+        .on_layout(move |s:&mut UiState,[_,_,w,h]| {
+            if s.viewport.replace((w,h)).is_some_and(|size|size!=(w,h)) && menu_visible {s.picker=None;}
+            s.zoom_limit=((w*scale).round()/320.0).min((h*scale).round()/450.0).clamp(1.0,1.75);
+        })
         .child(base);
-    if state.proxy_menu_open {
-        root = root.child(
-            el()
-                .key("proxy-backdrop")
-                .role("none")
-                .w_full()
-                .h_full()
-                .anchored_backdrop("proxy-trigger")
-                .press_on_down()
-                .wheel_dismiss_below(true)
-                .on_press(|s: &mut UiState, _tx: &mut Tx| s.proxy_menu_open = false)
-                .on_secondary_press(|s: &mut UiState, _: PointerPress, _tx: &mut Tx| {
-                    s.proxy_menu_open = false
-                }),
-        );
-        root = root.child(proxy_menu(state));
-    }
-    if state.install_dialog != InstallDialogMode::None {
-        root = root.child(install_dialog(state, height));
+    if state.tab==WorkspaceTab::Diagnostics {
+        if let Some(game)=state.selected_game() {
+            root=root.child(diagnostics_view::dialog(state,game,width,height,top,cx.chrome_insets().trailing));
+        }
     }
     if state.bulk.is_some() {
         root = root.child(bulk_view::dialog(state, (width - 32.0).max(280.0), height));
+    } else if let Some(update)=&state.app_update {
+        root=root.child(super::updates::offer(state,update,width,height));
+    } else if state.install_dialog != InstallDialogMode::None {
+        root = root.child(super::management::review(state, width, height));
+    } else if state.panel==Some(Panel::Preferences) {
+        root=root.child(super::preferences_view::dialog(state,scale,height*scale,system_still));
+    } else if let Some(panel) = state.panel {
+        root = root.child(app_panel(state, panel, width, height, top, cx.chrome_insets().trailing));
     }
     if state.pending_intent.is_some() {
         root = root.child(pending_dialog(state, height));
     }
-    if state.app_update.is_some() {
-        root = root.child(app_update_dialog(state, height));
-    }
-    if state.wizard.is_some() {
-        if let Some(game) = state.selected_game() {
-            root = root.child(wizard_view::dialog(state, cx, game));
-        }
-    }
     if state.settings.capture.is_some() {
-        root = root.child(capture_overlay());
+        root = root.child(capture_overlay(&state.settings.capture_note));
     }
-    if !state.toasts.is_empty() {
-        root = root.child(toasts_overlay(state));
-    }
-    root
+    root = toasts_overlay(root,state,width,top+1.0);
+    if let Some(menu)=&state.picker {root=picker::overlay(root,menu,cx);}
+    if system_still || state.prefs.still {
+        root.instant_changes().hover_motion_within(rune::Anim::INSTANT,rune::Anim::INSTANT)
+    } else {super::motion::controls(root,state.light.as_ref())}
 }
 
-fn progress_bar(key: &str, width: f32, fraction: f32) -> El {
+pub(super) fn progress_bar(key: &str, width: f32, fraction: f32) -> El {
     let width = width.max(1.0);
     let filled = (width * fraction.clamp(0.0, 1.0)).max(if fraction > 0.0 { 2.0 } else { 0.0 });
     row()
@@ -123,23 +134,20 @@ fn progress_bar(key: &str, width: f32, fraction: f32) -> El {
         .w(width)
         .h(4.0)
         .radius(2.0)
+        .clip_rounded(2.0)
         .fill(line_strong().alpha(0.65))
         .child(
-            el()
-                .key(format!("{key}-fill"))
-                .w(filled)
-                .h(4.0)
-                .radius(2.0)
-                .fill(accent()),
+            super::motion::level(el().key(format!("{key}-fill")).w(filled).h(4.0).frame_motion(rune::Anim::INSTANT),
+                format!("step-{}",filled.round()),accent(),c("#ffd1a6"),0.54,2.0),
         )
 }
 
 fn scan_status(state: &UiState, width: f32, compact: bool) -> El {
-    if !state.scanning {
+    if !state.scanning || state.panel==Some(Panel::Refreshing) {
         return el().key("scan-status").w_full().h(0.0);
     }
     let progress = state.scan_progress.as_ref();
-    let stage = progress
+    let phase = progress
         .map(|value| value.stage.clone())
         .unwrap_or_else(|| "Checking library".to_string());
     let fraction = progress.map(|value| value.fraction()).unwrap_or(0.0);
@@ -150,14 +158,14 @@ fn scan_status(state: &UiState, width: f32, compact: bool) -> El {
     let pad = if compact { 10.0 } else { 16.0 };
     let mut info = row().w_full().items_center().gap(8.0)
         .child(icons::glyph(icons::REFRESHCW, 12.0, accent()))
-        .child(text(stage.clone()).font(BODY_12).color(ink()).grow(1.0).shrink().truncate());
+        .child(text(phase.clone()).font(BODY_12).color(ink()).grow(1.0).shrink().truncate());
     if !count.is_empty() {
         info = info.child(text(count).font(MONO_SMALL).color(muted()));
     }
     col()
         .key("scan-status")
         .role("status")
-        .label(format!("Scanning library: {stage}"))
+        .label(format!("Scanning library: {phase}"))
         .w_full()
         .h(42.0)
         .justify_center()
@@ -168,66 +176,81 @@ fn scan_status(state: &UiState, width: f32, compact: bool) -> El {
         .child(progress_bar("scan-progress", (width - pad * 2.0).max(1.0), fraction))
 }
 
-fn toasts_overlay(state: &UiState) -> El {
-    let mut items = col()
-        .key("toasts")
-        .pin(None, Some(12.0), Some(40.0), None)
-        .w(318.0)
-        .gap(6.0);
-    for toast in &state.toasts {
+fn toasts_overlay(mut root:El,state:&UiState,width:f32,top:f32) -> El {
+    if state.toasts.is_empty() {return root;}
+    let mut prior=col().key("prior-notices").pin(None,None,Some(14.0),Some(100.0))
+        .max_w((width-28.0).min(360.0)).items_end().gap(6.0).inert();
+    for toast in state.toasts.iter().rev() {
+        if toast.id!=state.toast_seq {
+            prior=prior.child(row().key(format!("notice-{}",toast.id)).max_w((width-28.0).min(360.0))
+                .px(14.0).py(10.0).fill(elevated()).border(1.0,line_strong()).radius(9.0)
+                .child(text(&toast.message).font(BODY_12).color(soft()).wrap().shrink().max_lines(3)));
+            continue;
+        }
         let (icon, color, border) = match toast.tone {
-            ToastTone::Ok => (icons::CIRCLECHECK, accent(), line()),
+            ToastTone::Ok => (icons::CIRCLECHECK, success(), c("#424e5c")),
             ToastTone::Warn => (icons::TRIANGLEALERT, warn(), line()),
             ToastTone::Error => (icons::CIRCLEALERT, danger(), danger().alpha(0.4)),
             ToastTone::Info => (icons::INFO, muted(), line()),
         };
         let id = toast.id;
-        items = items.child(
-            row()
+        let notice=row()
                 .key(format!("toast-{id}"))
                 .role("status")
-                .w_full()
-                .items_start()
-                .gap(8.0)
-                .px(10.0)
-                .py(8.0)
-                .radius(6.0)
-                .fill(elevated())
+                .max_w((width-28.0).min(445.0))
+                .min_h(45.0).items_center().gap(10.0)
+                .pl(15.0).pr(8.0).py(6.0).radius(9.0)
+                .fill(c("#242b36")).shadow(10.0,28.0,c("#05080e").alpha(0.78))
+                .on_hover_change(move |s:&mut UiState,on:bool,tx:&mut Tx| {
+                    if let Some(t)=s.toasts.iter_mut().find(|t|t.id==id) {
+                        t.hovered=on;
+                        if !on {
+                            t.expires=std::time::SystemTime::now()+std::time::Duration::from_millis(3500);
+                            tx.wake_at_wall_time(t.expires);
+                        }
+                    }
+                })
                 .border(1.0, border)
-                .child(el().pt(1.0).child(icons::glyph(icon, 14.0, color)))
+                .child(icons::glyph(icon,17.0,color))
                 .child(
                     text(toast.message.clone())
-                        .font(BODY_12)
+                        .font(rune::tok::TextStyle::new(13.0,450.0).lh(18.0))
                         .color(ink())
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
+                        .shrink().min_w(0.0)
+                        .wrap().max_lines(3).help(toast.message.clone()),
                 )
+                .children(super::drafts::can_undo(state,id).then(|| {
+                    widgets::minor("undo-settings","Undo",icons::UNDO2,accent_hover()).h(28.0).ml(6.0)
+                        .on_press(move |s:&mut UiState,tx:&mut Tx|super::drafts::undo(s,tx,id))
+                }))
                 .child(
                     el().key(format!("toast-dismiss-{id}"))
                         .role("button")
                         .label("Dismiss")
                         .focusable(true)
-                        .size(16.0, 16.0)
-                        .mr(-4.0)
+                        .size(29.0,29.0).press_on_return()
                         .center()
-                        .radius(3.0)
-                        .hover_fill(hover())
+                        .radius(6.0)
+                        .hover_fill(line_strong())
                         .on_press(move |s: &mut UiState, _tx: &mut Tx| s.dismiss_toast(id))
-                        .child(icons::glyph(icons::X, 12.0, dim())),
-                ),
-        );
+                        .child(icons::glyph(icons::X,17.0,muted())),
+                );
+        let notice=if width<=660.0 {notice.pin(None,None,Some(14.0),Some(8.0))}
+            else {notice.pin(None,Some(top+12.0),Some(14.0),None)};
+        root=root.child(super::motion::fade(notice,0.0,0.60,0.51).enter_in_instant());
     }
-    items
+    root.child(prior)
 }
 
-fn capture_overlay() -> El {
+fn capture_overlay(note: &str) -> El {
     el()
         .key("key-capture-catcher")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .focusable(true)
         .autofocus()
         .fill(rune::Color::TRANSPARENT)
+        .child(text(note).font(BODY_MED).color(ink()).px(12.0).py(8.0).radius(7.0).fill(elevated())
+            .pin(Some(18.0),None,None,Some(12.0)))
         .on_press(|s: &mut UiState, _tx: &mut Tx| {
             settings_state::cancel_capture(s, "Capture cancelled by click.");
         })
@@ -236,21 +259,19 @@ fn capture_overlay() -> El {
         })
 }
 
-fn discard_pending(state: &mut UiState, tx: &mut Tx) {
+fn leave_pending(state: &mut UiState, tx: &mut Tx, discard:bool) {
     let Some(intent) = state.pending_intent.take() else { return };
+    if state.settings.saving {return;}
+    if discard && intent!=PendingIntent::Quick {
+        state.settings.editor.guide=None;
+        settings_state::revert_settings(state);
+    }
     match intent {
-        PendingIntent::Select(id) => state.select_game(&id),
-        PendingIntent::Add => choose_add_game_now(state, tx),
-        PendingIntent::Rescan => {
-            if let Some(saved) = state.settings.saved.clone() {
-                state.settings.form = Some(saved);
-                state.settings.sync_buffers();
-            }
-            state.settings.warnings.clear();
-            state.settings.save_error = None;
-            state.settings.capture = None;
-            super::state::start_refresh(state);
-        }
+        PendingIntent::Back=>super::drafts::overview(state,tx),
+        PendingIntent::Quick=>super::drafts::replace(state,tx),
+        PendingIntent::Select(id) => library::choose(state,&id),
+        PendingIntent::Add => super::discovery::open(state),
+        PendingIntent::Rescan => super::state::start_refresh(state),
     }
 }
 
@@ -260,351 +281,170 @@ fn pending_dialog(state: &UiState, height: f32) -> El {
     };
     let selected = state.selected_game();
     let selected_name = selected.map(|game| game.name.clone()).unwrap_or_else(|| "this game".to_string());
+    let replace=matches!(pending,PendingIntent::Quick);
     let message = match pending {
-        PendingIntent::Rescan => format!("Rescanning discards the unsaved settings for {selected_name}."),
-        PendingIntent::Add => format!("Adding a game and switching to it discards the unsaved settings for {selected_name}."),
-        PendingIntent::Select(id) => {
-            let target = state
-                .games
-                .iter()
-                .find(|game| game.id == *id)
-                .map(|game| game.name.clone())
-                .unwrap_or_else(|| "another game".to_string());
-            format!("Opening {target} discards the unsaved settings for {selected_name}.")
-        }
+        PendingIntent::Quick=>"This action would replace unsaved changes. Cancel to review them first.",
+        PendingIntent::Back=>"Keep this draft for the next time you open game settings, or discard the changes. The current profile stays in use until you apply.",
+        _=>"Keep edits in this session, or discard them before continuing. Drafts stay with their original folder and do not survive a restart.",
     };
     let focus_back = match pending {
+        PendingIntent::Back=>"return".to_owned(),
+        PendingIntent::Quick=>"tab-Settings".to_owned(),
         PendingIntent::Rescan => "refresh".to_string(),
         PendingIntent::Add => "add-game".to_string(),
         PendingIntent::Select(id) => format!("game-row-{id}"),
     };
+    let mut subject=row().w_full().h(29.0).gap(10.0).items_center();
+    if let Some(game)=selected.filter(|_|matches!(pending,PendingIntent::Back)) {
+        subject=subject.child(art_box(state,game,29.0,29.0,11.0).key("pending-icon"));
+    }
     let panel = col()
         .key("pending-dialog")
-        .w(470.0)
-        .radius(6.0)
-        .fill(elevated())
+        .w(447.0)
+        .radius(14.0)
+        .clip_rounded(14.0)
+        .fill(c("#191e26"))
         .border(1.0, line_strong())
         .modal_tx(true, |s: &mut UiState, _: &mut Tx| s.pending_intent = None)
         .on_escape(|s: &mut UiState, _: &mut Tx| s.pending_intent = None)
         .focus_return(focus_back)
         .child(
-            row().w_full().h(40.0).px(14.0).items_center().justify_between()
+            row().w_full().h(76.0).px(20.0).items_center().justify_between()
                 .child(
-                    text("Unsaved settings")
-                        .font(rune::tok::TextStyle::new(13.0, 600.0).tracking(-0.13))
+                    text(if matches!(pending,PendingIntent::Back) {"Leave game settings?"} else {"Unsaved settings"})
+                        .font(rune::tok::TextStyle::new(20.0, 600.0).tracking(-0.4))
                         .color(ink()),
                 )
                 .child(
                     el().key("pending-close-x").role("button").label("Close")
-                        .focusable(true).size(24.0, 24.0).center().radius(4.0).hover_fill(hover())
+                        .focusable(true).size(36.0, 36.0).center().radius(8.0).hover_fill(hover())
                         .on_press(|s: &mut UiState, _tx: &mut Tx| s.pending_intent = None)
-                        .child(icons::glyph(icons::X, 13.0, dim())),
+                        .child(icons::glyph(icons::X, 21.0, muted())),
                 ),
         )
-        .child(hairline(line()).w_full())
         .child(
-            col().w_full().px(14.0).py(12.0).gap(8.0)
-                .max_h((height - 138.0).max(80.0))
+            col().w_full().px(20.0).pb(20.0).gap(15.0)
+                .max_h((height - 180.0).max(80.0))
                 .scroll(ScrollSpec { stick_bottom: false })
-                .child(text(message).font(BODY_12.lh(19.5)).color(muted()).wrap().w_full())
-                .child(text("The changes on the settings form have not been written to the mod's files yet.").font(BODY_12.lh(19.5)).color(dim()).wrap().w_full()),
+                .child(subject.child(text(selected_name).font(rune::tok::TextStyle::new(14.0,550.0)).color(ink()).truncate().shrink()))
+                .child(text(message).font(rune::tok::TextStyle::new(13.5,450.0).lh(21.0)).color(soft()).wrap().w_full()),
         )
         .child(hairline(line()).w_full())
         .child(
-            row().w_full().justify_end().gap(8.0).px(14.0).py(10.0)
+            row().w_full().justify_end().items_center().gap(9.0).px(20.0).py(15.0)
+                .child(if replace {el()} else {widgets::minor("pending-discard","Discard",icons::TRASH,muted()).h(35.0)
+                    .on_press(|s: &mut UiState, tx: &mut Tx| leave_pending(s,tx,true))})
+                .child(el().grow(1.0))
                 .child(
-                    widgets::button("pending-stay", "Stay", ButtonKind::Ghost, true, false)
+                    widgets::button("pending-stay", "Cancel", ButtonKind::Secondary, false, false).size(76.0,38.0)
                         .on_press(|s: &mut UiState, _tx: &mut Tx| s.pending_intent = None),
                 )
                 .child(
-                    widgets::button("pending-discard", "Discard", ButtonKind::Danger, true, false)
-                        .on_press(|s: &mut UiState, tx: &mut Tx| discard_pending(s, tx)),
+                    if replace {widgets::button("pending-discard","Discard and continue",ButtonKind::Danger,false,false).h(38.0)
+                        .on_press(|s:&mut UiState,tx:&mut Tx|leave_pending(s,tx,true))}
+                    else {widgets::button("pending-keep",if matches!(pending,PendingIntent::Back) {"Keep draft"} else {"Keep drafts"},ButtonKind::Primary,false,false).min_w(100.0).h(38.0)
+                        .on_press(|s:&mut UiState,tx:&mut Tx|leave_pending(s,tx,false))},
                 ),
         );
-    el().key("pending-backdrop")
+    super::motion::modal(el().key("pending-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center()
-        .fill(bg().alpha(0.85))
-        .child(panel)
+        .center(),bg().alpha(0.85),panel)
 }
 
-fn app_update_dialog(state: &UiState, height: f32) -> El {
-    let Some(update) = &state.app_update else {
-        return el().key("app-update-missing");
-    };
-    let installing = state.app_update_installing;
-    let lines: Vec<&str> = update
-        .notes
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with('<'))
-        .take(8)
-        .collect();
-    let mut body = col().w_full().gap(12.0);
-    let mut versions = col().w_full().radius(5.0).border(1.0, line()).fill(bg().alpha(0.4)).px(12.0).py(6.0);
-    versions = versions
-        .child(
-            row().w_full().justify_between().gap(16.0).py(4.0)
-                .child(text("Installed").font(SMALL_11).color(muted()))
-                .child(text(update.current.clone()).font(SMALL.mono()).color(dim())),
-        )
-        .child(hairline(line().alpha(0.4)).w_full())
-        .child(
-            row().w_full().justify_between().gap(16.0).py(4.0)
-                .child(text("Available").font(SMALL_11).color(muted()))
-                .child(text(update.latest.clone()).font(SMALL.mono()).color(accent())),
-        );
-    body = body.child(versions);
-    if !lines.is_empty() {
-        let mut changes = col().w_full().gap(4.0);
-        for line in lines {
-            changes = changes.child(text(line).font(SMALL).color(muted()).wrap().w_full());
+fn topbar(state: &UiState, width: f32, height: f32, trailing: f32) -> El {
+    let compact = width <= 830.0 || width - trailing < 620.0;
+    let action = |key: &str, title: &str, path: &str, disabled: bool| {
+        let mut button = row().key(key.to_string()).role("button").label(title.to_string())
+            .focusable(!disabled).press_on_return().disabled(disabled)
+            .h(34.0).px(if compact { 7.0 } else if width<=1120.0 {8.0} else { 12.0 }).gap(8.0).center()
+            .radius(7.0).hover_fill(hover()).child(icons::glyph(path,if key=="preferences" {19.0} else {17.0},soft()));
+        if compact || key == "preferences" {
+            button = button.help(title.to_string());
+        } else {
+            button = button.child(text(title.to_string()).font(rune::tok::TextStyle::new(13.0,500.0)).color(soft()));
         }
-        body = body
-            .child(
-                col().w_full().gap(6.0)
-                    .child(text("WHAT CHANGED").font(LABEL.tracking(0.44)).color(dim()))
-                    .child(
-                        col().key("app-update-notes").w_full().max_h(132.0)
-                            .scroll(ScrollSpec { stick_bottom: false })
-                            .radius(5.0).border(1.0, line().alpha(0.6)).fill(bg().alpha(0.4))
-                            .px(12.0).py(8.0).child(changes),
-                    ),
-            );
+        if disabled { button.opacity(0.45) } else { button }
+    };
+    let mut brand = row().items_center().gap(12.0).child(app_mark());
+    if width - trailing > 355.0 {
+        brand = brand.child(text("MFG Unlocker").font(TOP_TITLE.tracking(-0.65)).color(ink()));
     }
-    body = body.child(
-        text("The app closes and starts the new version on its own. Installed games, the mod and your settings stay untouched.")
-            .font(SMALL_11).color(muted()).wrap().w_full(),
-    );
-    if let Some(error) = &state.app_update_error {
-        body = body.child(widgets::callout(Tone::Danger, text(error.clone()).font(SMALL).color(muted()).wrap().w_full()));
-    }
-    let panel = col()
-        .key("app-update-dialog")
-        .w(470.0)
-        .radius(6.0)
-        .fill(elevated())
-        .border(1.0, line_strong())
-        .modal_tx(true, |s: &mut UiState, _: &mut Tx| {
-            if !s.app_update_installing {
-                super::state::dismiss_app_update(s);
-            }
-        })
-        .on_escape(|s: &mut UiState, _: &mut Tx| {
-            if !s.app_update_installing {
-                super::state::dismiss_app_update(s);
-            }
-        })
-        .child(
-            row().w_full().h(40.0).px(14.0).items_center().justify_between()
-                .child(
-                    text(format!("Version {} is out", update.latest))
-                        .font(rune::tok::TextStyle::new(13.0, 600.0).tracking(-0.13))
-                        .color(ink()),
-                )
-                .child(
-                    el().key("app-update-close")
-                        .role("button")
-                        .label("Close")
-                        .focusable(!installing)
-                        .size(24.0, 24.0)
-                        .center()
-                        .radius(4.0)
-                        .hover_fill(hover())
-                        .disabled(installing)
-                        .on_press(|s: &mut UiState, _tx: &mut Tx| {
-                            if !s.app_update_installing {
-                                super::state::dismiss_app_update(s);
-                            }
-                        })
-                        .child(icons::glyph(icons::X, 13.0, dim())),
-                ),
-        )
-        .child(hairline(line()).w_full())
-        .child(
-            col().w_full().px(14.0).py(12.0)
-                .max_h((height - 138.0).max(80.0))
-                .scroll(ScrollSpec { stick_bottom: false })
-                .child(body),
-        )
-        .child(hairline(line()).w_full())
-        .child(
-            row().w_full().justify_end().gap(8.0).px(14.0).py(10.0)
-                .child(
-                    widgets::button("app-update-later", "Later", ButtonKind::Ghost, true, installing)
-                        .on_press(|s: &mut UiState, _tx: &mut Tx| super::state::dismiss_app_update(s)),
-                )
-                .child(
-                    widgets::button("app-update-install", "Update and restart", ButtonKind::Secondary, true, installing)
-                        .on_press(|s: &mut UiState, _tx: &mut Tx| super::state::install_app_update(s)),
-                ),
-        );
-    el().key("app-update-backdrop")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center()
-        .fill(bg().alpha(0.85))
-        .child(panel)
+    row().key("topbar").w_full().h(height).items_center().fill(chrome())
+        .child(el().w(if compact { 12.0 } else if width<=1080.0 {18.0} else { 24.0 }).h_full().window_drag())
+        .child(row().grow(1.0).h_full().items_center().window_drag().child(brand))
+        .child(action("add-game", "Add game", icons::PLUS, state.adding)
+            .on_press(|s: &mut UiState, tx: &mut Tx| choose_add_game(s, tx)))
+        .child(action("refresh", "Rescan", icons::SYNC, state.refreshing || state.scanning || state.adding)
+            .on_press(super::sources::open))
+        .child(action("updates", "Updates", icons::UPDATE, false)
+            .on_press(|s: &mut UiState| s.panel=Some(Panel::Updates)))
+        .child(action("preferences", "Preferences", icons::GEAR,false)
+            .on_press(super::prefs::open))
+        .child(widgets::vline())
+        .child(el().w(trailing+10.0))
 }
 
-fn topbar(state: &UiState, compact: bool) -> El {
-    let mut actions = row().gap(8.0).items_center();
-
-    let outdated = state
-        .games
-        .iter()
-        .filter(|game| {
-            game.install.as_ref().is_some_and(|install| {
-                state
-                    .release
-                    .as_ref()
-                    .is_some_and(|release| install.version.as_deref() != Some(release.tag.as_str()))
-            })
-        })
-        .count();
-    if outdated > 0 && state.release.is_some() {
-        let busy = state.updating_all || state.auto_update_busy;
-        let target = state
-            .release
-            .as_ref()
-            .map(|release| release.tag.as_str())
-            .unwrap_or("the newest build");
-        let help = format!(
-            "Update {} to {target}",
-            if outdated == 1 {
-                "one modded game".to_string()
-            } else {
-                format!("{outdated} modded games")
-            }
-        );
-        actions = actions.child(
-            widgets::button_with_icon(
-                "update-all",
-                format!("Update all ({outdated})"),
-                ButtonKind::Secondary,
-                true,
-                busy || state.scanning,
-                Some(icons::glyph(icons::DOWNLOAD, 12.0, ink())),
-            )
-            .help(help)
-            .on_press(|s: &mut UiState, _tx: &mut Tx| {
-                if s.updating_all || s.auto_update_busy {
-                    return;
-                }
-                s.updating_all = true;
-                super::state::start_auto_update(s, false);
-            }),
-        );
+fn app_panel(state: &UiState, panel: Panel, width: f32, height: f32, top: f32, trailing: f32) -> El {
+    let origin;
+    let (title, key) = match panel {
+        Panel::ShortcutConflict(action) => {
+            origin = if action == "toggle-key" {"settings-toggle-key".to_owned()} else {format!("keybind-{action}")};
+            ("Key already in use", origin.as_str())
+        }
+        Panel::Launch => return super::management::launch(state,width,height),
+        Panel::Discovery|Panel::ReviewLibrary|Panel::Refreshing|Panel::ScanResults=>return super::sources::view(state,panel,width,height),
+        Panel::AddGame=>return super::discovery::add_panel(state,width,height),
+        Panel::Preferences =>return super::preferences_view::dialog(state,state.zoom,height*state.zoom,false),
+        Panel::Filters => ("Library filters","compat-filter"),
+        Panel::Updates|Panel::Application|Panel::ReviewUpdates=>return super::updates::view(state,panel,width,height),
+        Panel::Hardware => return hardware_details(state,width,height),
+        Panel::Install|Panel::Executable|Panel::Files => return super::install_panel::view(state,panel,width,height,top,trailing),
+        Panel::Compatibility|Panel::Components|Panel::Community|Panel::Reports=>return super::assessment::view(state,panel,width,height),
+        Panel::SettingsFiles => ("Settings files", "profile-game"),
+        Panel::Look(mode)=>(mode.title(),"look-presets"),
+        Panel::Multiplier => ("How the multiplier works", "explain-rate"),
+        Panel::CustomFps(true) => ("Custom target FPS", "target"),
+        Panel::CustomFps(false) => ("Custom frame limit", "limit"),
+    };
+    let close = |s: &mut UiState, _: &mut Tx| {
+        if s.panel==Some(Panel::SettingsFiles) {s.settings.import.cancel();}
+        if s.picker.take().is_none() { s.panel=None; }
+    };
+    let mut actions = col().w_full().gap(14.0);
+    if matches!(panel, Panel::ShortcutConflict(_)) {
+        actions = actions.child(text(&state.settings.capture_note).font(BODY.lh(20.0)).color(soft()).wrap().w_full())
+            .child(row().w_full().justify_end().child(widgets::button("shortcut-done","Done",ButtonKind::Primary,false,false).h(38.0).px(18.0).autofocus().on_press(close)));
+    } else if let Panel::CustomFps(target)=panel {
+        actions=dashboard::custom_fps(state,target);
+    } else if let Panel::Look(mode)=panel {
+        actions=super::looks::dialog(state,mode);
+    } else if panel==Panel::Filters {
+        actions=library::filters(state);
+    } else if panel==Panel::SettingsFiles {
+        actions=super::profile_files::view(state);
+    } else if panel == Panel::Multiplier {
+        actions=actions.child(text("At 3x, each frame drawn by the game gets two generated frames. A game rendering 60 FPS can display 180 FPS. Input still runs at the rendered rate.").font(BODY.lh(20.0)).color(soft()).wrap().w_full());
     }
-
-    actions = actions.child(
-        widgets::button_with_icon(
-            "refresh",
-            "Refresh",
-            ButtonKind::Secondary,
-            true,
-            state.refreshing || state.scanning || state.adding,
-            Some(icons::glyph(icons::REFRESHCW, 12.0, ink())),
-        )
-        .on_press(|s: &mut UiState, _tx: &mut Tx| super::state::request_refresh(s)),
-    );
-    actions = actions.child(
-        widgets::button_with_icon(
-            "add-game",
-            "Add game",
-            ButtonKind::Secondary,
-            true,
-            state.adding,
-            Some(icons::glyph(icons::PLUS, 13.0, ink())),
-        )
-        .on_press(|s: &mut UiState, tx: &mut Tx| choose_add_game(s, tx)),
-    );
-
-    let mut left = row().gap(10.0).items_center();
-    left = left.child(app_mark());
-    left = left.child(
-        text("MFG UNLOCKER")
-            .font(TOP_TITLE.tracking(1.0))
-            .color(ink()),
-    );
-    if let Some(release) = &state.release {
-        left = left.child(
-            text(&release.tag)
-                .font(MONO_SMALL)
-                .color(muted())
-                .px(6.0)
-                .py(2.0)
-                .radius(3.0)
-                .fill(raised())
-                .border(1.0, line()),
-        );
-    } else if state.release_failed {
-        left = left.child(
-            text("release offline")
-                .font(MONO_SMALL)
-                .color(warn().alpha(0.9))
-                .px(6.0)
-                .py(2.0)
-                .radius(3.0)
-                .border(1.0, warn().alpha(0.25)),
-        );
-    }
-
-    if compact {
-        col()
-            .key("topbar")
-            .w_full()
-            .px(8.0)
-            .py(6.0)
-            .gap(6.0)
-            .fill(bg())
-            .child(
-                row().w_full().gap(8.0).items_center()
-                    .child(left)
-                    .child(el().grow(1.0))
-                    .child(zoom_control(state)),
-            )
-            .child(row().w_full().justify_end().gap(6.0).child(actions))
-    } else {
-        row()
-            .key("topbar")
-            .w_full()
-            .h(48.0)
-            .px(12.0)
-            .gap(12.0)
-            .items_center()
-            .fill(bg())
-            .child(left)
-            .child(el().grow(1.0))
-            .child(
-                row()
-                    .gap(8.0)
-                    .items_center()
-                    .child(zoom_control(state))
-                    .child(actions),
-            )
-    }
+    let wide=matches!(panel,Panel::Look(super::looks::Dialog::Mods));
+    let dialog = col().key("app-panel").w((width-32.0).min(if wide {680.0} else {510.0})).radius(14.0).clip_rounded(14.0)
+        .fill(raised()).border(1.0,line_strong()).modal_tx(true,close).on_escape(close).focus_return(key.to_owned())
+        .child(row().w_full().px(20.0).h(70.0).items_center().justify_between()
+            .child(text(title).font(TITLE).color(ink()))
+            .child(el().key("panel-close").role("button").label("Close").size(30.0,30.0).center().radius(7.0)
+                .focusable(true).press_on_return().hover_fill(hover()).on_press(close).child(icons::glyph(icons::X,17.0,soft()))))
+        .child(hairline(line()).w_full())
+        .child(actions.px(20.0).py(20.0).max_h((height-110.0).max(80.0)).scroll(ScrollSpec{stick_bottom:false}));
+    let dialog=super::preferences_view::texture(dialog,state.prefs.grain,160.0);
+    super::motion::modal(el().key("app-shade").pin(Some(0.0),Some(0.0),Some(0.0),Some(0.0)).center(),c("#030610").alpha(0.73),dialog)
 }
 
 fn app_mark() -> El {
-    let bar = |key: &'static str, left: f32, top: f32, color: rune::Color| {
-        el()
-            .key(key)
-            .absolute(left, top)
-            .w(10.35)
-            .h(5.4)
-            .radius(1.53)
-            .fill(color)
-    };
-    el()
-        .key("app-mark")
-        .w(18.0)
-        .h(18.0)
-        .child(bar("app-mark-top", 0.45, 1.35, line_strong()))
-        .child(bar("app-mark-middle", 3.15, 6.3, dim()))
-        .child(bar("app-mark-bottom", 5.85, 11.25, accent()))
+    rune::canvas(rune::Shape::new().view_box(40.0,27.0).fill_svg(
+        "M0 25 11.6 2h7.7l-4.1 8.3L23.7 2h6.9l-3.5 9.1L35 2h5L30 25h-7.5l4.6-10.3L16.8 25h-4.1l4.5-10.3L7.5 25Z",accent()
+    )).key("app-mark").size(38.0,26.0)
 }
 
-fn zoom_menu(zoom: f32) -> PopupMenu {
+pub(super) fn zoom_menu(zoom: f32) -> PopupMenu {
     let presets: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
     let mut menu = PopupMenu::new();
     for value in presets {
@@ -617,135 +457,72 @@ fn zoom_menu(zoom: f32) -> PopupMenu {
     menu.separator().item(PopupItem::new("reset", "Reset to 100%"))
 }
 
-fn zoom_control(state: &UiState) -> El {
-    let percent = (state.zoom * 100.0).round() as u32;
-    let out_off = state.zoom <= 0.75;
-    let in_off = state.zoom >= 1.75;
-    let step = |key: &'static str, label: &'static str, path: &'static str, delta: f32, off: bool| {
-        let mut b = el()
-            .key(key)
-            .role("button")
-            .label(label)
-            .focusable(!off)
-            .press_on_return()
-            .w(24.0)
-            .h(28.0)
-            .center()
-            .hover_fill(hover())
-            .disabled(off)
-            .child(icons::glyph(path, 11.0, if off { dim().alpha(0.4) } else { muted() }));
-        if !off {
-            b = b.on_press(move |s: &mut UiState| s.next_zoom(delta));
-        }
-        b
-    };
-    row()
-        .key("zoom-control")
-        .h(28.0)
-        .items_center()
-        .radius(5.0)
-        .fill(raised())
-        .border(1.0, line())
-        .child(step("zoom-out", "Zoom out", icons::MINUS, -0.05, out_off))
-        .child(el().w(1.0).h(28.0).fill(line()))
-        .child(
-            el()
-                .key("zoom-percent")
-                .role("button")
-                .label(format!("Zoom level {percent} percent"))
-                .focusable(true)
-                .press_on_return()
-                .w(42.0)
-                .h(28.0)
-                .center()
-                .hover_fill(hover())
-                .help(format!("UI zoom {percent}%"))
-                .on_press(|s: &mut UiState, tx: &mut Tx| {
-                    let menu = zoom_menu(s.zoom);
-                    tx.popup_menu(menu, "zoom-percent", |s: &mut UiState, picked: Option<&str>, _tx: &mut Tx| {
-                        match picked {
-                            Some("reset") => s.set_zoom(1.0),
-                            Some(id) => {
-                                if let Ok(value) = id.parse::<f32>() {
-                                    s.set_zoom(value / 100.0);
-                                }
-                            }
-                            None => {}
-                        }
-                    });
-                })
-                .child(
-                    text(format!("{percent}%"))
-                        .key("zoom-percent-label")
-                        .font(MONO_SMALL)
-                        .color(muted()),
-                ),
-        )
-        .child(el().w(1.0).h(28.0).fill(line()))
-        .child(step("zoom-in", "Zoom in", icons::PLUS, 0.05, in_off))
-}
-
-fn choose_add_game(state: &mut UiState, tx: &mut Tx) {
+pub(super) fn choose_add_game(state: &mut UiState, _: &mut Tx) {
+    if state.settings.saving {return;}
+    state.settings.sync_form_from_buffers();
     if state.settings.dirty() {
         state.pending_intent = Some(PendingIntent::Add);
     } else {
-        choose_add_game_now(state, tx);
+        super::discovery::open(state);
     }
 }
 
-fn choose_add_game_now(_state: &mut UiState, tx: &mut Tx) {
-    tx.open_folder(
-        FileDialogOptions {
-            title: "Select the folder that contains the game".into(),
-            add_to_recent: false,
-            ..FileDialogOptions::default()
-        },
-        |s: &mut UiState, result, tx| match result {
-            Ok(Some(path)) => s.start_add_manual_game(path),
-            Ok(None) => {}
-            Err(error) => s.push_toast(tx, ToastTone::Error, format!("Could not open the folder picker: {error}")),
-        },
-    );
+fn library_tools(state: &UiState, narrow: bool,count:usize) -> El {
+    let tool = |key: &str, title: &str, path: &str, active: bool| {
+        el().key(key.to_string()).role("button").label(title.to_string()).help(title.to_string())
+            .focusable(true).press_on_return().size(27.0,29.0).center().radius(6.0).hover_fill(hover())
+            .child(icons::glyph(path,17.0,if active {accent()} else {muted()}))
+    };
+    let orders = [(Sort::Ascending,"A-Z"), (Sort::Descending,"Z-A"), (Sort::Modded,"Modded first"), (Sort::Native,"Native")];
+    let order = orders.iter().find(|(id,_)| *id==state.order).unwrap().1;
+    let mut sort = row().key("order").role("button").label(format!("Sort: {order}"))
+        .help(format!("Sort: {order}")).h(29.0).px(4.0).items_center().gap(5.0).focusable(true)
+        .press_on_return().radius(6.0).hover_fill(hover())
+        .child(icons::glyph(icons::SORT,16.0,muted()))
+        .picker(move |s:&mut UiState,tx:&mut Tx| {
+            let mut menu=PopupMenu::new();
+            for (id,title) in orders { menu=menu.item(PopupItem::new(title,title).checked(s.order==id)); }
+            Picker::new(menu,"order",move |s:&mut UiState,pick:Option<&str>,tx:&mut Tx| {
+                if let Some((id,_))=orders.iter().find(|(_,name)| Some(*name)==pick) { s.order = *id;s.persist_preferences();library::refresh(s,tx); }
+            }).show(s,tx);
+        });
+    if !narrow && order.len()<=3 {
+        sort=sort.child(text(order).font(BODY_12).color(muted()));
+    }
+    row().w_full().items_center().gap(3.0)
+        .child(text("Library").font(rune::tok::TextStyle::new(if narrow {17.0} else {21.0},600.0).tracking(-0.5)).color(ink()))
+        .child(if narrow {el()} else {text(count.to_string()).key("library-count").font(BODY).color(muted()).pl(6.0)})
+        .child(el().grow(1.0))
+        .child(tool("mark-games","Select games",super::desk::CHECKLIST,state.marking)
+            .on_press(|s:&mut UiState| if s.marking || s.selected_ids.len()>1 {s.clear_selection()} else {s.marking=true;s.selected_ids.clear()}))
+        .child(tool("compat-filter","Library filters",dashboard::TUNE,state.compatibility!=RailFilter::All)
+            .on_press(|s:&mut UiState|s.panel=Some(Panel::Filters)))
+        .child(sort)
 }
 
-fn rail(state: &UiState, width: f32) -> El {
-    let options = [
-        (RailFilter::All, "All"),
-        (RailFilter::Supported, "Compatible"),
-        (RailFilter::Installed, "Installed"),
-        (RailFilter::SceneFeed, "No DLSS"),
-    ];
-    let narrow = width < 300.0;
-    let mut filters = col()
-        .key("rail-filters")
-        .gap(4.0)
-        .w_full()
-        .padding(4.0)
-        .radius(5.0)
-        .border(1.0, line())
-        .fill(bg());
-    for pair in options.chunks(2) {
-        let mut row_line = row().gap(4.0).w_full();
-        for (filter, name) in pair {
-            row_line = row_line.child(filter_tab(*filter, name, state, narrow));
-        }
-        filters = filters.child(row_line);
+fn rail(state: &UiState, width: f32, row_height: f32,visible:Vec<usize>) -> El {
+    let row_height=row_height+if state.filter==RailFilter::Issues {15.0} else {0.0};
+    let narrow = width < 275.0;
+    let inset=if narrow {14.0} else {(width*0.061).clamp(15.0,24.0).round()};
+    let mut filters = row().key("rail-filters").w_full().items_center().justify_between();
+    for (filter,name) in [(RailFilter::All,"All"),(RailFilter::Installed,"Modded"),(RailFilter::Clean,if width<220.0 {"Clean"} else {"Unmodded"}),(RailFilter::Issues,"Issues")] {
+        filters=filters.child(filter_tab(filter,name,state,narrow));
     }
     let mut search = row()
         .w_full()
-        .h(32.0)
-        .gap(7.0)
+        .h(36.0)
+        .gap(9.0)
         .items_center()
-        .px(8.0)
-        .radius(5.0)
+        .px(10.0)
+        .radius(8.0)
         .fill(elevated())
-        .border(1.0, line())
-        .child(icons::glyph(icons::SEARCH, 13.0, dim()))
+        .border(1.0, line_strong())
+        .child(icons::glyph(icons::SEARCH, 16.0, muted()))
         .child(
             text_input(&state.search, BODY)
                 .key("rail-search")
                 .label("Search games")
-                .placeholder("Search games", dim())
+                .placeholder("Search games", muted())
                 .color(ink())
                 .align_y(Align::Center)
                 .grow(1.0)
@@ -766,9 +543,11 @@ fn rail(state: &UiState, width: f32) -> El {
                 .center()
                 .radius(3.0)
                 .hover_fill(hover())
-                .on_press(|s: &mut UiState| s.search.replace_text(""))
+                .on_press(|s: &mut UiState,tx:&mut Tx| {s.search.replace_text("");library::refresh(s,tx);tx.focus("rail-search",false);})
                 .child(icons::glyph(icons::X, 12.0, dim())),
         );
+    } else if !narrow {
+        search=search.child(text("Ctrl K").font(MICRO).color(muted()).px(5.0).py(2.0).radius(4.0).border(1.0,line_strong()).fill(dock()));
     }
 
     let mut rail_col = col()
@@ -776,38 +555,44 @@ fn rail(state: &UiState, width: f32) -> El {
         .w(width)
         .h_full()
         .min_h(0.0)
-        .fill(raised())
+        .fill(dock())
         .child(
             col()
                 .w_full()
-                .gap(8.0)
-                .px(12.0)
-                .py(10.0)
+                .gap(9.0)
+                .px(inset)
+                .pt(if narrow {15.0} else {19.0})
+                .child(library_tools(state,width<245.0,visible.len()).mb(6.0))
                 .child(search)
                 .child(filters),
         )
         .child(hairline(line()).w_full());
 
-    if state.selected_ids.len() > 1 {
+    if state.compatibility!=RailFilter::All && !(narrow && state.marking) {
+        let label=library::filter_name(state.compatibility);
+        rail_col=rail_col.child(row().key("active-filter").role("button").label(format!("Clear filter: {label}"))
+            .focusable(true).press_on_return().h(28.0).px(inset).items_center().gap(6.0)
+            .child(text(label).font(BODY_12).color(accent())).child(icons::glyph(icons::X,14.0,accent()))
+            .on_press(|s:&mut UiState,tx:&mut Tx|{s.compatibility=RailFilter::All;library::refresh(s,tx);}));
+    }
+    if state.marking || state.selected_ids.len() > 1 {
         let install_count = bulk_state::selected_install_ids(state).len();
         let uninstall_count = bulk_state::selected_uninstall_ids(state).len();
-        let count_label = text(format!("{} selected", state.selected_ids.len())).font(MICRO.mono()).color(muted());
+        let count_label = text(if state.selected_ids.is_empty() {"Select all".to_owned()} else {format!("{} selected",state.selected_ids.len())})
+            .key("select-visible").role("button").focusable(true).press_on_return().font(BODY_12).color(soft())
+            .help("Select all visible games (Ctrl+A)").on_press(library::select_all);
         let mut install_btn = widgets::button("rail-bulk-install", "Install", ButtonKind::Ghost, true, install_count == 0 || state.scanning)
             .on_press(|s: &mut UiState, _tx: &mut Tx| {
                 let ids = bulk_state::selected_install_ids(s);
                 bulk_state::begin_install(s, ids);
             });
-        if install_count == 0 {
-            install_btn = install_btn.help("Every selected game has the mod");
-        }
+        if install_count == 0 {install_btn=el().w(0.0);} else {install_btn=install_btn.help(format!("Install ({install_count})"));}
         let mut uninstall_btn = widgets::button("rail-bulk-uninstall", "Uninstall", ButtonKind::Ghost, true, uninstall_count == 0 || state.scanning)
             .on_press(|s: &mut UiState, _tx: &mut Tx| {
                 let ids = bulk_state::selected_uninstall_ids(s);
                 bulk_state::begin_uninstall(s, ids);
             });
-        if uninstall_count == 0 {
-            uninstall_btn = uninstall_btn.help("No selected game has the mod");
-        }
+        if uninstall_count == 0 {uninstall_btn=el().w(0.0);} else {uninstall_btn=uninstall_btn.help(format!("Uninstall ({uninstall_count})"));}
         let clear_btn = el().key("clear-selection")
             .role("button")
             .label("Clear selection")
@@ -819,7 +604,7 @@ fn rail(state: &UiState, width: f32) -> El {
             .help("Clear selection")
             .on_press(|s: &mut UiState, _tx: &mut Tx| s.clear_selection())
             .child(icons::glyph(icons::X, 12.0, dim()));
-        if width < 230.0 {
+        if width < 300.0 {
             rail_col = rail_col.child(
                 col().w_full().gap(2.0).px(6.0).py(4.0).fill(elevated().alpha(0.6))
                     .child(
@@ -849,7 +634,6 @@ fn rail(state: &UiState, width: f32) -> El {
         rail_col = rail_col.child(hairline(line()).w_full());
     }
 
-    let visible = state.visible_games();
     let mut list = col().w_full();
 
     if let Some(scan) = &state.scan {
@@ -909,7 +693,7 @@ fn rail(state: &UiState, width: f32) -> El {
         let message = if state.games.is_empty() {
             "No games found yet."
         } else {
-            "Nothing matches this filter."
+            if state.filter==RailFilter::Issues && state.search.text.is_empty() {"No modded games with issues"} else {"No matching games"}
         };
         let mut empty = col().w_full().items_center().gap(8.0).px(12.0).py(32.0).child(
             text(message).font(BODY_12).color(dim()),
@@ -924,125 +708,123 @@ fn rail(state: &UiState, width: f32) -> El {
                     .focusable(true)
                     .on_press(|s: &mut UiState, tx: &mut Tx| choose_add_game(s, tx)),
             );
-        } else if !state.search.text.is_empty() {
-            empty = empty.child(
-                text("Clear search")
-                    .font(BODY_12)
-                    .color(muted())
-                    .spans(vec![Span::new(0, "Clear search".len()).underline(line_strong())])
-                    .role("button")
-                    .focusable(true)
-                    .on_press(|s: &mut UiState| s.search.replace_text("")),
-            );
+        } else {
+            empty=empty.child(widgets::button("reset-library","Clear filters",ButtonKind::Secondary,false,false)
+                .on_press(|s:&mut UiState,tx:&mut Tx| {
+                    s.search.replace_text("");s.compatibility=RailFilter::All;s.filter=RailFilter::All;
+                    library::refresh(s,tx);tx.focus("rail-search",false);
+                }));
         }
-        list = list.child(empty);
+        list = list.child(super::motion::fade(empty.key("empty-results"),0.0,0.64,0.0).enter_in_instant());
     } else {
-        let mut rows = col().w_full();
-        for (index, game) in visible.iter().enumerate() {
-            rows = rows.child(game_row(state, game, narrow));
-            if index + 1 < visible.len() {
-                rows = rows.child(hairline(line().alpha(0.6)).w_full());
-            }
-        }
-        list = list.child(rows);
+        let order=std::rc::Rc::new(visible);
+        let keys=order.clone();
+        let rows=col().key(format!("games-{}",state.list_revision)).w_full()
+            .virtual_rows_key_with(order.len(),row_height,
+                move |s:&UiState,i,emit|emit(&format!("game-row-{}",s.games[keys[i]].id)),
+                move |s:&UiState,i| {
+                    let face=game_row(s,&s.games[order[i]],row_height,narrow).frame_motion(rune::Anim::INSTANT);
+                    if s.list_intro.contains(&i) {
+                        super::motion::library_row(face,i-s.list_intro.start,!s.last_search.is_empty())
+                    } else {face}
+                });
+        list = list.child(col().w_full().px(8.0).py(if width<220.0 {3.0} else {7.0}).child(rows));
     }
 
     rail_col
         .child(
             col()
                 .key("rail-scroll")
+                .on_layout(move |s:&mut UiState,[_,_,_,height]|s.list_capacity=(height/row_height).ceil() as usize)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false })
                 .child(list),
         )
+        .child(hairline(line()).w_full())
+        .child(row().w_full().h(43.0).items_center().px(inset).gap(7.0)
+            .child(icons::glyph(icons::CIRCLECHECK,15.0,success()))
+            .child(text(format!("{} modded",state.filter_count(RailFilter::Installed))).font(BODY_12).color(muted()))
+            .child(el().grow(1.0))
+            .child(text(format!("{} detected",state.games.len())).font(if narrow {MICRO} else {BODY_12}).color(muted())))
 }
 
 fn filter_tab(filter: RailFilter, title: &str, state: &UiState, narrow: bool) -> El {
     let active = state.filter == filter;
     let count = state.filter_count(filter);
     let mut b = row()
-        .key(format!("filter-{}", title.to_lowercase()))
+        .key(if filter==RailFilter::Clean {"filter-clean".to_owned()} else {format!("filter-{}",title.to_lowercase())})
         .role("button")
         .label(format!("{title}: {count} games"))
         .help(format!("{title}: {count} games"))
         .focusable(true)
         .press_on_return()
-        .grow(1.0)
-        .h(24.0)
+        .h(39.0).hover_group_pointer()
         .center()
         .gap(if narrow { 2.0 } else { 4.0 })
-        .radius(4.0)
-        .fill(if active { elevated() } else { rune::Color::TRANSPARENT })
-        .border(1.0, if active { line_strong() } else { rune::Color::TRANSPARENT })
-        .on_press(move |s: &mut UiState| s.filter = filter)
-        .child(text(title).font(if narrow { SMALL_11 } else { SMALL_MED }).color(if active { ink() } else { dim() }));
-    if !narrow {
+        .child(el().pin(Some(0.0),None,Some(0.0),Some(0.0)).h(2.0).fill(if active {accent()} else {rune::Color::TRANSPARENT}))
+        .on_press(move |s: &mut UiState,tx:&mut Tx| {s.filter=filter;library::refresh(s,tx);})
+        .child(text(title).font(if narrow { SMALL_11 } else { BODY_MED }).color(if active { ink() } else { muted() }).group_color(ink()));
+    if filter==RailFilter::Issues && count>0 {
         b = b.child(
             text(count.to_string())
                 .font(MONO_10)
-                .color(if active { dim() } else { dim().alpha(0.7) }),
+                .color(warn()),
         );
     }
     b
 }
 
-fn game_row(state: &UiState, game: &GameEntry, narrow: bool) -> El {
+fn game_row(state: &UiState, game: &GameEntry, height: f32,narrow:bool) -> El {
     let selected = state.selected_id.as_deref() == Some(game.id.as_str());
-    let checked = state.selected_ids.iter().any(|id| id == &game.id);
+    let marking=state.marking || state.selected_ids.len()>1;
+    let checked = marking && state.selected_ids.iter().any(|id| id == &game.id);
     let id = game.id.clone();
     let context_id = id.clone();
-    let notes_badge = notes::notes_for(game.app_id).is_some();
+    let more_id=id.clone();
+    let failure=state.sessions.failure(&id);
+    let notes_badge = state.reports.get(game.app_id).is_some();
 
-    let art = art_box(state, game, 72.0, 34.0, 11.0);
-    let mut badges = row().gap(6.0).items_center().child(widgets::state_chip(&game.compat.state));
+    let mut art = art_box(state, game, 26.0, 26.0, 11.0);
+    if super::drafts::marked(&state.settings,game) {
+        art=art.child(el().key(format!("draft-{}",game.id)).absolute(18.0,-2.0).size(10.0,10.0).radius(5.0).fill(accent()).border(2.0,dock()).help("Unsaved settings"));
+    }
+    let mut name=col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+        .child(text(&game.name).font(rune::tok::TextStyle::new(if narrow {13.0} else {13.5},450.0).tracking(-0.18))
+            .color(if selected {ink()} else {soft()}).group_color(ink()).w_full().truncate());
+    if let Some(reason)=failure.filter(|_|state.filter==RailFilter::Issues) {
+        name=name.child(text(reason.title).font(SMALL).color(muted()).w_full().truncate());
+    }
+    let gap=if narrow {8.0} else {12.0};
+    let mut name_line = row().grow(1.0).shrink().min_w(0.0).gap(gap).items_center().child(name);
     if notes_badge {
-        badges = badges.child(
-            icons::glyph(icons::MESSAGESQUARETEXT, 12.0, dim())
-                .help("Community notes for this game"),
-        );
+        name_line=name_line.child(icons::stroke(icons::FILE,14.0,1.8,second()).help("Community notes"));
     }
-    if !narrow {
-        badges = badges.child(
-            text(library_label(game))
-                .font(MICRO)
-                .color(dim())
-                .shrink()
-                .truncate(),
-        );
-    }
-
-    let mut name_line = row().w_full().gap(6.0).items_center();
-    name_line = name_line.child(
-        text(&game.name)
-            .font(BODY_MED)
-            .color(ink())
-            .grow(1.0)
-            .shrink()
-            .truncate(),
-    );
     if game.install.is_some() {
-        name_line = name_line.child(
-            el()
-                .px(4.0)
-                .h(13.0)
-                .center()
-                .radius(2.0)
-                .border(1.0, accent().alpha(0.3))
-                .child(
-                    text("MOD")
-                        .font(rune::tok::TextStyle::new(9.0, 400.0).mono().tracking(0.54))
-                        .color(accent()),
-                ),
-        );
+        let issue=failure.is_some();
+        name_line=name_line.child(icons::stroke(if issue {icons::CIRCLEALERT} else {icons::CIRCLECHECK},16.0,1.8,if issue {warn()} else {success()}));
+    } else {
+        let (label,_,color)=super::assessment::assessment(game);
+        if color!=muted() {name_line=name_line.child(el().size(6.0,6.0).radius(3.0).fill(color).help(label));}
     }
 
     let accent_bar = el()
-        .pin(Some(0.0), Some(4.0), None, Some(4.0))
-        .w(2.0)
-        .radius(1.0)
-        .fill(if selected { accent() } else { rune::Color::TRANSPARENT });
+        .pin(Some(0.0), Some(height*0.21), None, Some(height*0.21))
+        .w(3.0)
+        .radius(2.0)
+        .fill(accent()).opacity(if selected {1.0} else {0.0}).opacity_motion(super::motion::HOVER);
+
+    let bg=if checked {c("#2b303c")} else if selected {c("#272e39")} else {rune::Color::TRANSPARENT};
+    let surface=el().key("row-surface").pin(Some(0.0),Some(2.0),Some(0.0),Some(2.0)).radius(7.0)
+        .fill(bg).group_fill(if selected || checked {bg} else {elevated()}).group_press().press_fill(c("#323945"))
+        .border(1.0,if checked {accent().alpha(0.48)} else {rune::Color::TRANSPARENT});
+    let more=el().key(format!("more-{id}")).role("button").label("Game actions").help("Game actions (Shift+F10)")
+        .size(26.0,28.0).ml(-7.0).mr(-6.0).radius(5.0).hover_fill(line_strong()).center().group_opacity(0.0,1.0)
+        .child(icons::glyph("M6 12V12.5 M12 12V12.5 M18 12V12.5",19.0,soft()))
+        .on_press(move |s:&mut UiState,tx:&mut Tx| {
+            if let Some(p)=tx.press_point() {game_menu(s,tx,more_id.clone(),PointerPress{x:p.window_x,y:p.window_y});}
+        });
 
     row()
         .key(format!("game-row-{}", game.id))
@@ -1050,18 +832,62 @@ fn game_row(state: &UiState, game: &GameEntry, narrow: bool) -> El {
         .label(game.name.clone())
         .focusable(true)
         .focus_selected(selected)
+        .help(format!("{} / {}",game.name,library_label(game)))
+        .help_side(rune::Side::Right)
         .w_full()
         .items_center()
-        .gap(10.0)
-        .py(8.0)
-        .pl(12.0)
-        .pr(10.0)
-        .fill(if selected || checked { elevated() } else { rune::Color::TRANSPARENT })
-        .hover_fill(elevated().alpha(0.65))
+        .gap(gap).hover_group().press_group()
+        .h(height)
+        .radius(7.0)
+        .px(if narrow {9.0} else {12.0})
         .on_press(move |s: &mut UiState, tx: &mut Tx| s.select_with_mods(&id, tx.mods()))
-        .on_secondary_press(move |s: &mut UiState, press: PointerPress, tx: &mut Tx| {
-            let id = context_id.clone();
-            s.context_select(&id);
+        .on_secondary_press(move |s:&mut UiState,press:PointerPress,tx:&mut Tx|game_menu(s,tx,context_id.clone(),press))
+        .child(surface).child(accent_bar)
+        .children(marking.then(||el().size(18.0,18.0).radius(5.0).center()
+            .fill(if checked {accent()} else {rune::Color::TRANSPARENT})
+            .border(1.0,if checked {accent()} else {c("#627082")})
+            .children(checked.then(||icons::stroke(icons::CHECK,15.0,2.0,accent_ink())))))
+        .child(art).child(name_line).child(more)
+}
+
+fn game_menu(s:&mut UiState,tx:&mut Tx,id:String,press:PointerPress) {
+            if s.settings.saving {return;}
+            let batch=s.marking && s.selected_ids.contains(&id);
+            library::choose(s,&id);
+            if !batch {
+                let Some(game)=s.selected_game() else {return};
+                let installed=game.install.is_some();
+                let mut menu=PopupMenu::new().item(PopupItem::new("title",game.name.clone()).enabled(false)).separator()
+                    .item(PopupItem::new("manage",if installed {"Manage mod"} else {"Install mod"}))
+                    .item(PopupItem::new("diagnostics","View diagnostics"))
+                    .item(PopupItem::new("compatibility","Compatibility"))
+                    .item(PopupItem::new("executable","Choose executable"))
+                    .item(PopupItem::new("settings","Game settings"))
+                    .item(PopupItem::new("files","Game files"));
+                if game.exe_path.is_some() && !s.launching {menu=menu.item(PopupItem::new("launch","Launch game"));}
+                if installed {menu=menu.separator().item(PopupItem::new("undo","Uninstall mod").destructive(true).enabled(!s.scanning && s.install_busy.is_none()));}
+                menu=menu.item(PopupItem::new("mark","Select multiple"));
+                picker::context(s,tx,menu,press,move |s:&mut UiState,pick:Option<&str>,_:&mut Tx| {
+                    if s.selected_id.as_ref()!=Some(&id) {return;}
+                    match pick {
+                        Some("manage")=>s.panel=Some(Panel::Install),
+                        Some("diagnostics")=>dashboard::open_diagnostics(s,super::diagnostics_state::Page::Overview),
+                        Some("compatibility")=>s.panel=Some(Panel::Compatibility),
+                        Some("executable")=>s.panel=Some(Panel::Executable),
+                        Some("settings")=>s.tab=WorkspaceTab::Settings,
+                        Some("files")=>s.panel=Some(Panel::Files),
+                        Some("launch")=>super::management::review_launch(s),
+                        Some("undo")=>s.request_undo(),
+                        Some("mark")=>{
+                            if !s.marking {s.selected_ids.clear();}
+                            s.marking=true;
+                            s.select_with_mods(&id,rune::Mods::default());
+                        }
+                        _=>(),
+                    }
+                });
+                return;
+            }
             let targets = s.selected_ids.clone();
             let installs = s.games.iter().filter(|game| targets.contains(&game.id) && game.install.is_none()).count();
             let uninstalls = s.games.iter().filter(|game| targets.contains(&game.id) && game.install.is_some()).count();
@@ -1080,7 +906,7 @@ fn game_row(state: &UiState, game: &GameEntry, narrow: bool) -> El {
                 .item(PopupItem::new("install", if installs > 0 { format!("Install mod (+{installs})") } else { "Install mod".to_string() }).enabled(installs > 0))
                 .item(PopupItem::new("uninstall", if uninstalls > 0 { format!("Uninstall mod (-{uninstalls})") } else { "Uninstall mod".to_string() }).enabled(uninstalls > 0).destructive(true))
                 .item(PopupItem::new("clear", "Clear selection").enabled(!targets.is_empty()));
-            tx.popup_menu(menu, press, move |s: &mut UiState, picked: Option<&str>, _tx: &mut Tx| {
+            picker::context(s,tx,menu, press, move |s: &mut UiState, picked: Option<&str>, _tx: &mut Tx| {
                 match picked {
                     Some("install") => {
                         let ids = bulk_state::selected_install_ids(s);
@@ -1094,31 +920,20 @@ fn game_row(state: &UiState, game: &GameEntry, narrow: bool) -> El {
                     _ => {}
                 }
             });
-        })
-        .child(accent_bar)
-        .child(art)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(name_line)
-                .child(badges),
-        )
 }
 
-fn art_box(state: &UiState, game: &GameEntry, width: f32, height: f32, font_size: f32) -> El {
+pub(super) fn art_box(state: &UiState, game: &GameEntry, width: f32, height: f32, font_size: f32) -> El {
     let mut art = el()
         .key(format!("art-{}", game.id))
         .w(width)
         .h(height)
         .shrink()
-        .radius(3.0)
+        .radius(6.0)
         .fill(elevated())
         .border(1.0, line());
     if let Some(image) = state.covers.get(&game.id).and_then(|slot| slot.image.as_ref()) {
-        art = art.pixels_fit(image.pixels(), SurfaceFit::Fit);
+        art = art.child(super::motion::fade(el().key("cover-image").size(width,height).radius(6.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill),0.0,0.56,0.0));
     } else {
         art = art.center().child(
             text(initials(&game.name))
@@ -1138,7 +953,7 @@ fn workspace(state: &UiState, cx: &mut Cx<UiState>, rail_w: f32, compact: bool) 
     let base = col().key("workspace").w_full().grow(1.0).min_h(0.0);
     if state.scan.is_none() && state.phase == LoadPhase::Loading {
         let progress = state.scan_progress.as_ref();
-        let stage = progress
+        let phase = progress
             .map(|value| value.stage.clone())
             .unwrap_or_else(|| "Preparing library".to_string());
         let fraction = progress.map(|value| value.fraction()).unwrap_or(0.0);
@@ -1177,7 +992,7 @@ fn workspace(state: &UiState, cx: &mut Cx<UiState>, rail_w: f32, compact: bool) 
                             .child(el().h(8.0))
                             .child(
                                 row().w_full().gap(8.0).items_center()
-                                    .child(text(stage).font(SMALL_11).color(muted()).grow(1.0).shrink().truncate())
+                                    .child(text(phase).font(SMALL_11).color(muted()).grow(1.0).shrink().truncate())
                                     .child(text(count).font(MONO_SMALL).color(dim())),
                             ),
                     ),
@@ -1265,14 +1080,15 @@ fn workspace(state: &UiState, cx: &mut Cx<UiState>, rail_w: f32, compact: bool) 
         );
     };
 
-    let wide = cx.window_size().0 - rail_w >= 768.0;
-    let mut content = base.child(game_header(state, game, compact, wide));
-    content = content.child(tab_bar(state, compact));
-    match state.tab {
-        WorkspaceTab::Overview => content.child(overview(state, cx, game, rail_w, compact)),
-        WorkspaceTab::Settings => content.child(settings_view::view(state, cx, rail_w, game)),
-        WorkspaceTab::Diagnostics => content.child(diagnostics_view::view(state, cx, rail_w, game)),
+    let (width,height)=cx.window_size();
+    let available=if rail_w==0.0 {width} else {width-rail_w-1.0};
+    if state.tab!=WorkspaceTab::Settings {
+        return base.child(dashboard::view(state,game,available,width,height));
     }
+    let editor=col().key("studio").w_full().grow(1.0).min_h(0.0)
+        .child(dashboard::editor_header(state,game,available,height))
+        .child(settings_view::view(state,cx,available,game));
+    base.child(super::motion::fade(editor,0.0,0.58,0.56))
 }
 
 fn empty_frame(icon_path: &str, title: &str, body: El, actions: El) -> El {
@@ -1305,545 +1121,20 @@ fn empty_frame(icon_path: &str, title: &str, body: El, actions: El) -> El {
         )
 }
 
-fn game_header(state: &UiState, game: &GameEntry, compact: bool, wide: bool) -> El {
-    let mut title_line = row().w_full().gap(8.0).items_center();
-    title_line = title_line
-        .child(text(&game.name).font(TITLE.tracking(-0.17)).color(ink()).shrink().truncate())
-        .child(widgets::state_chip(&game.compat.state));
-    if notes::notes_for(game.app_id).is_some() {
-        title_line = title_line.child(
-            icons::glyph(icons::MESSAGESQUARETEXT, 12.0, dim())
-                .help("Community notes for this game"),
-        );
+pub(super) fn components(state:&UiState,game:&GameEntry) -> El {
+    let c=&game.compat;
+    let mut list=desk::group(state);
+    for (index,(label,found)) in [("DLSS-G",c.has_frame_gen),("Streamline",c.has_streamline),
+        ("Super Resolution",c.has_super_res),("OptiScaler",c.has_opti_scaler),("Vulkan",c.has_vulkan),
+        ("DLSS 5 provider",c.has_dlss5),("Extra runtime",c.has_streamline_folder),("64-bit executable",c.bits==64)].into_iter().enumerate() {
+        if index>0 {list=list.child(desk::separator());}
+        let unknown=game.exe_path.is_none() || (index==7 && c.bits==0);
+        let status=if found {"Detected"} else if unknown {"Unknown"} else {"Not detected"};
+        list=list.child(desk::entry(if found {icons::CHECK} else {icons::INFO},label,"",desk::value(status,if found {success()} else {muted()})));
     }
-    if game.source == "manual" {
-        title_line = title_line.child(
-            text("manual")
-                .font(TINY.mono())
-                .color(dim())
-                .px(5.0)
-                .py(1.0)
-                .radius(3.0)
-                .border(1.0, line()),
-        );
-    }
-
-    let mut meta = row().w_full().gap(8.0).items_center();
-    meta = meta.child(
-        text(if let Some(id) = game.app_id { format!("app {id}") } else { "no app id".to_string() })
-            .font(BODY_12.mono())
-            .color(dim()),
-    );
-    if compact {
-        if let Some(size) = game.size_on_disk {
-            meta = meta.child(widgets::vline()).child(text(format_gigabytes(Some(size))).font(BODY_12.mono()).color(dim()));
-        }
-    } else {
-        meta = meta
-            .child(widgets::vline())
-            .child(
-                text(middle_truncate(&game.install_dir, 64))
-                    .font(BODY_12.mono())
-                    .color(dim())
-                    .truncate()
-                    .shrink()
-                    .help(game.install_dir.clone()),
-            );
-        if let Some(size) = game.size_on_disk {
-            meta = meta.child(widgets::vline()).child(text(format_gigabytes(Some(size))).font(BODY_12.mono()).color(dim()));
-        }
-    }
-
-    let mut primary_actions = row().gap(8.0).items_center();
-    if game.exe_path.is_some() {
-        primary_actions = primary_actions.child(
-            widgets::button_with_icon("game-launch", "Launch", ButtonKind::Secondary, true, state.launching, Some(icons::glyph(icons::PLAY, 12.0, ink())))
-                .on_press(|s: &mut UiState, _tx: &mut Tx| s.start_launch()),
-        );
-    }
-    primary_actions = primary_actions.child(
-        widgets::button_with_icon("game-folder", "Open folder", ButtonKind::Secondary, true, state.opening, Some(icons::glyph(icons::FOLDEROPEN, 12.0, ink())))
-            .on_press(|s: &mut UiState, _tx: &mut Tx| s.start_open_folder()),
-    );
-    let mut mod_actions = row().gap(8.0).items_center();
-    let install_ready = state.proxy_available() && state.install_busy.is_none() && !state.scanning;
-    mod_actions = mod_actions.child(
-        widgets::button_with_icon(
-            "game-install",
-            if game.install.is_none() { "Install" } else { "Update" },
-            if game.install.is_none() { ButtonKind::Primary } else { ButtonKind::Secondary },
-            true,
-            !install_ready,
-            Some(icons::glyph(icons::DOWNLOAD, 12.0, if game.install.is_none() { accent_ink() } else { ink() })),
-        )
-        .on_press(|s: &mut UiState, _tx: &mut Tx| s.request_install()),
-    );
-    if game.install.is_some() {
-        mod_actions = mod_actions.child(
-            widgets::button_with_icon(
-                "game-undo",
-                "Undo install",
-                ButtonKind::Danger,
-                true,
-                state.install_busy.is_some() || state.scanning,
-                Some(icons::glyph(icons::UNDO2, 12.0, danger())),
-            )
-            .on_press(|s: &mut UiState, _tx: &mut Tx| s.request_undo()),
-        );
-    }
-
-    let inside = if compact {
-        let mut name_line = col().w_full().gap(4.0).child(title_line);
-        let _ = &mut name_line;
-        col()
-            .w_full()
-            .px(10.0)
-            .py(8.0)
-            .gap(5.0)
-            .child(name_line)
-            .child(meta)
-            .child(primary_actions)
-            .child(mod_actions)
-    } else {
-        let (art_w, art_h) = if wide { (238.0, 111.0) } else { (176.0, 82.0) };
-        let art = art_box(state, game, art_w, art_h, 19.0);
-        col()
-            .w_full()
-            .px(16.0)
-            .py(12.0)
-            .gap(0.0)
-            .child(
-                row().w_full().gap(14.0).items_start().child(art).child(
-                    col().grow(1.0).shrink().min_w(0.0).gap(0.0)
-                        .child(title_line)
-                        .child(el().h(6.0))
-                        .child(meta)
-                        .child(el().h(10.0))
-                        .child(row().gap(8.0).items_center().child(primary_actions).child(mod_actions)),
-                ),
-            )
-    };
-    col()
-        .key("game-header")
-        .w_full()
-        .child(inside)
-        .child(hairline(line()).w_full())
-}
-
-fn tab_bar(state: &UiState, compact: bool) -> El {
-    let tab = |id: WorkspaceTab, title: &'static str| {
-        let active = state.tab == id;
-        col()
-            .key(format!("tab-{title}"))
-            .role("tab")
-            .label(title)
-            .focusable(true)
-            .press_on_return()
-            .h_full()
-            .justify_end()
-            .gap(6.0)
-            .on_press(move |s: &mut UiState, tx: &mut Tx| {
-                s.tab = id;
-                if id == WorkspaceTab::Diagnostics {
-                    diagnostics_state::activate(s);
-                }
-                tx.instant();
-            })
-            .child(text(title).font(BODY_MED).color(if active { ink() } else { dim() }))
-            .child(el().w_full().h(2.0).radius(1.0).fill(if active { accent() } else { rune::Color::TRANSPARENT }))
-    };
-    col()
-        .key("workspace-tabs")
-        .w_full()
-        .child(
-            row()
-                .w_full()
-                .h(36.0)
-                .px(if compact { 10.0 } else { 16.0 })
-                .gap(if compact { 12.0 } else { 16.0 })
-                .child(tab(WorkspaceTab::Overview, "Overview"))
-                .child(tab(WorkspaceTab::Settings, "Settings"))
-                .child(tab(WorkspaceTab::Diagnostics, "Diagnostics")),
-        )
-        .child(hairline(line()).w_full())
-}
-
-fn overview(state: &UiState, cx: &mut Cx<UiState>, game: &GameEntry, rail_w: f32, compact: bool) -> El {
-    let workspace_w = cx.window_size().0 - rail_w;
-    let wide_container = workspace_w >= 760.0;
-    let main_col = col().w_full().min_w(0.0).gap(12.0).child(frame_gen_section(state, game, compact, wide_container));
-
-    let mut main_col = main_col;
-    if let Some(notes_data) = notes::notes_for(game.app_id) {
-        main_col = main_col.child(community_section(notes_data));
-    }
-    main_col = main_col.child(exe_section(state, game));
-    let side = col().w_full().child(install_card(state, game));
-
-    let two_col = workspace_w >= 768.0;
-    let body = if two_col {
-        row()
-            .w_full()
-            .items_start()
-            .gap(12.0)
-            .child(main_col.grow(1.0).shrink().min_w(0.0))
-            .child(side.w(328.0))
-    } else {
-        col().w_full().gap(12.0).child(main_col).child(side)
-    };
-
-    col()
-        .key("overview-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(el().w_full().padding(if compact { 10.0 } else { 16.0 }).child(body))
-}
-
-fn frame_gen_section(state: &UiState, game: &GameEntry, compact: bool, wide_container: bool) -> El {
-    let scene_path = matches!(
-        game.compat.state.as_str(),
-        "scene-feed" | "scene-candidate" | "vulkan-only" | "unsupported-32" | "unsupported-dx9"
-    );
-    let probes = if scene_path {
-        vec![
-            ("64-bit game", game.compat.bits == 64),
-            ("DirectX 11 / 12 / Vulkan", game.compat.has_dx11 || game.compat.has_dx12 || game.compat.has_vulkan),
-            ("Scene feed target", game.compat.state == "scene-feed"),
-            ("Streamline runtime (RTX)", game.compat.has_streamline_folder),
-        ]
-    } else {
-        vec![
-            ("DLSS-G files", game.compat.has_frame_gen),
-            ("Streamline", game.compat.has_streamline),
-            ("Super Resolution", game.compat.has_super_res),
-            ("OptiScaler", game.compat.has_opti_scaler),
-            ("Vulkan", game.compat.has_vulkan),
-        ]
-    };
-    let mut list = col().w_full();
-    for (idx, (label, found)) in probes.iter().enumerate() {
-        if idx > 0 {
-            list = list.child(hairline(line().alpha(0.6)).w_full());
-        }
-        let mut probe_row = row()
-                .w_full()
-                .pt(if idx == 0 { 0.0 } else { 6.0 })
-                .pb(6.0)
-                .gap(8.0)
-                .items_center()
-                .child(if *found {
-                    icons::glyph(icons::CHECK, 12.0, accent())
-                } else {
-                    icons::glyph(icons::MINUS, 12.0, dim())
-                })
-                .child(text(*label).font(BODY_12).color(ink()))
-                .child(el().grow(1.0));
-        if !compact {
-            probe_row = probe_row.child(
-                    text(if scene_path {
-                        if *found { "supported" } else { "not detected" }
-                    } else if *found {
-                        "found beside the executable"
-                    } else {
-                        "not found"
-                    })
-                        .font(MICRO)
-                        .color(dim()),
-                );
-        }
-        list = list.child(probe_row);
-    }
-
-    let tier = game.compat.nvidia_tier;
-    let tier_label = match tier {
-        6 => "6X MFG",
-        4 => "4X MFG",
-        2 => "Frame Generation listed, no MFG override",
-        _ => "not listed",
-    };
-    let (tier_icon, tier_color) = match tier {
-        6 | 4 => (icons::CHECK, accent()),
-        2 => (icons::CIRCLEDOT, muted()),
-        _ => (icons::MINUS, dim()),
-    };
-    if !probes.is_empty() {
-        list = list.child(hairline(line().alpha(0.6)).w_full());
-    }
-    let mut nvidia_row = row()
-        .w_full()
-        .pt(6.0)
-        .pb(0.0)
-        .gap(8.0)
-        .items_center()
-        .child(icons::glyph(tier_icon, 12.0, tier_color))
-        .child(text("NVIDIA").font(BODY_12).color(ink()));
-    if let Some(name) = &game.compat.nvidia_name {
-        if name != &game.name && !compact && wide_container {
-            nvidia_row = nvidia_row
-                .help(format!("matched: {name}"))
-                .child(
-                    text(format!("matched: {name}"))
-                        .font(rune::tok::TextStyle::new(10.0, 400.0))
-                        .color(dim())
-                        .truncate()
-                        .shrink(),
-                );
-        }
-    }
-    nvidia_row = nvidia_row.child(el().grow(1.0)).child(
-        text(tier_label)
-            .font(MICRO)
-            .color(if tier == 0 { dim() } else { muted() })
-            .shrink(),
-    );
-    list = list.child(nvidia_row);
-
-    if !game.compat.notes.is_empty() {
-        let mut notes_col = col().w_full().gap(4.0);
-        for note in &game.compat.notes {
-            notes_col = notes_col.child(
-                row()
-                    .w_full()
-                    .items_start()
-                    .gap(6.0)
-                    .child(el().pt(2.0).child(icons::glyph(icons::INFO, 12.0, dim())))
-                    .child(text(note).font(SMALL).color(muted()).wrap().grow(1.0).shrink().min_w(0.0)),
-            );
-        }
-        list = list
-            .child(el().h(10.0))
-            .child(hairline(line()).w_full())
-            .child(el().w_full().pt(10.0).child(notes_col));
-    }
-
-    let fetched = state
-        .scan
-        .as_ref()
-        .and_then(|scan| scan.nvidia_fetched_at);
-    let nvidia_text = text(match fetched {
-        Some(when) => format!("NVIDIA list {}", relative_time(when)),
-        None => "NVIDIA list unavailable".to_string(),
-    })
-    .font(MICRO)
-    .color(dim())
-    .help(if fetched.is_none() { "no cached NVIDIA list" } else { "age of the cached NVIDIA list" });
-    let aside = if wide_container && !compact {
-        row()
-            .items_center()
-            .gap(8.0)
-            .child(text("checked beside the executable").font(MICRO).color(dim()))
-            .child(widgets::vline())
-            .child(nvidia_text)
-    } else {
-        row().items_center().child(nvidia_text)
-    };
-    widgets::section(if scene_path { "Scene feed" } else { "Frame generation" }, Some(aside), list)
-}
-
-fn community_section(notes_data: &notes::GameNotes) -> El {
-    let verdict_color = match notes_data.verdict.as_str() {
-        "works" => accent(),
-        "broken" => danger().alpha(0.8),
-        _ => warn(),
-    };
-    let mut list = col().w_full().gap(6.0);
-    for (index, note) in notes_data.notes.iter().enumerate() {
-        let source = note.source.clone();
-        let full = format!("{} source", note.text);
-        let start = full.len() - "source".len();
-        let link = Link::new(start..full.len(), source.clone())
-            .href(source)
-            .hover(LinkPaint::new().color(ink()).underline(line_strong()));
-        let body = text(full)
-            .key(format!("note-text-{index}"))
-            .font(SMALL)
-            .color(muted())
-            .wrap()
-            .grow(1.0)
-            .shrink()
-            .spans(vec![Span::new(start, start + "source".len())
-                .color(dim())
-                .underline(line_strong())])
-            .link(link)
-            .on_link(|_: &mut UiState, url: &str, tx: &mut Tx| {
-                let _ = tx.open_url(url);
-            });
-        list = list.child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(6.0)
-                .child(el().pt(2.0).child(icons::glyph(icons::INFO, 12.0, dim())))
-                .child(body),
-        );
-    }
-
-    let issues = notes::issues_url().to_string();
-    let curated = format!("Curated {}. Browse compatibility reports", notes::updated());
-    let browse_start = curated.len() - "Browse compatibility reports".len();
-    list = list
-        .child(el().h(10.0))
-        .child(hairline(line()).w_full())
-        .child(
-            el()
-                .w_full()
-                .pt(10.0)
-                .child(
-                    text(curated.clone())
-                        .font(MICRO)
-                        .color(dim())
-                        .wrap()
-                        .w_full()
-                        .spans(vec![Span::new(browse_start, curated.len())
-                            .underline(line_strong())])
-                        .link(
-                            Link::new(browse_start..curated.len(), issues.clone())
-                                .href(issues)
-                                .hover(LinkPaint::new().color(ink()).underline(line_strong())),
-                        )
-                        .on_link(|_: &mut UiState, url: &str, tx: &mut Tx| {
-                            let _ = tx.open_url(url);
-                        }),
-                ),
-        );
-
-    widgets::section(
-        "Community notes",
-        Some(text(notes::verdict_label(&notes_data.verdict)).font(MICRO).color(verdict_color)),
-        list,
-    )
-}
-
-fn exe_section(state: &UiState, game: &GameEntry) -> El {
-    let mut body = col().w_full().gap(0.0);
-    let installed = game.install.is_some();
-    if game.exe_candidates.is_empty() {
-        body = body.child(
-            text("No executable in this folder. Add the folder that holds the game exe, or set the exe again after the game is installed.")
-                .font(SMALL)
-                .color(dim())
-                .wrap(),
-        );
-    } else {
-        let mut list = col().w_full();
-        for candidate in &game.exe_candidates {
-            let selected = state.selected_exe.as_deref() == Some(candidate.path.as_str());
-            let current = game.exe_path.as_deref() == Some(candidate.path.as_str());
-            let path = candidate.path.clone();
-            let marker = if selected {
-                el().size(11.0, 11.0).radius(5.5).border(1.0, accent()).center().child(el().size(5.0, 5.0).radius(2.5).fill(accent()))
-            } else {
-                el().size(11.0, 11.0).radius(5.5).border(1.0, line_strong())
-            };
-            let mut top_line = row().gap(8.0).items_center();
-            top_line = top_line
-                .child(text(&candidate.name).font(BODY_12.mono()).color(ink()).truncate().shrink())
-                .child(text(format_bytes(candidate.size_bytes)).font(MICRO.mono()).color(dim()));
-            if current {
-                top_line = top_line.child(
-                    el()
-                        .px(4.0)
-                        .h(13.0)
-                        .center()
-                        .border(1.0, accent().alpha(0.3))
-                        .radius(2.0)
-                        .child(
-                            text("CURRENT")
-                                .font(rune::tok::TextStyle::new(9.0, 400.0).tracking(0.36))
-                                .color(accent()),
-                        ),
-                );
-            }
-            list = list.child(
-                row()
-                    .key(format!("exe-{}", candidate.path))
-                    .role("radio")
-                    .label(candidate.name.clone())
-                    .focusable(!installed)
-                    .opacity(if installed { 0.55 } else { 1.0 })
-                    .w_full()
-                    .items_start()
-                    .gap(10.0)
-                    .px(6.0)
-                    .py(6.0)
-                    .radius(3.0)
-                    .fill(if selected { hover() } else { rune::Color::TRANSPARENT })
-                    .hover_fill(hover().alpha(0.5))
-                    .on_press(move |s: &mut UiState| {
-                        if !installed {
-                            s.selected_exe = Some(path.clone());
-                        }
-                    })
-                    .child(el().pt(3.0).child(marker))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(top_line)
-                            .child(
-                                text(&candidate.path)
-                                    .font(MICRO.mono())
-                                    .color(dim())
-                                    .truncate()
-                                    .help(candidate.path.clone()),
-                            ),
-                    ),
-            );
-        }
-        body = body.child(list);
-        body = body.child(el().h(10.0));
-        body = body.child(hairline(line()).w_full());
-        body = body.child(el().h(10.0));
-        let same = state.selected_exe.as_deref() == game.exe_path.as_deref();
-        body = body.child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(
-                    widgets::button("use-exe", "Use this exe", ButtonKind::Secondary, true, state.applying_exe || installed || same || state.selected_exe.is_none())
-                        .on_press(|s: &mut UiState| s.apply_selected_exe()),
-                )
-                .child(text(if installed { "Undo the mod install before changing the executable." } else { "Sets the folder the mod installs into." }).font(MICRO).color(dim())),
-        );
-    }
-    widgets::section(
-        "Executable",
-        Some(text(format!("{} found", game.exe_candidates.len())).font(MICRO).color(dim())),
-        body,
-    )
-}
-
-fn path_row(label: &str, value: &str) -> El {
-    row()
-        .w_full()
-        .gap(8.0)
-        .items_start()
-        .child(
-            text(label)
-                .font(rune::tok::TextStyle::new(10.0, 400.0).tracking(0.4))
-                .color(dim())
-                .w(70.0)
-                .shrink(),
-        )
-        .child(
-            text(middle_truncate(value, 32))
-                .font(MONO)
-                .color(muted())
-                .truncate()
-                .shrink()
-                .help(value.to_string()),
-        )
-}
-
-fn field_label(label: &str) -> El {
-    text(label.to_uppercase())
-        .font(LABEL.tracking(0.44))
-        .color(muted())
+    let mut body=col().gap(14.0).child(text("Beside the selected executable").font(BODY_MED).color(ink())).child(list);
+    for note in &c.notes {body=body.child(settings_view::notice(note));}
+    body.child(settings_view::notice("Folder scans use component filenames and executable hints. They cannot establish that the game will load a component."))
 }
 
 fn proxy_label(option: &ProxyOption) -> String {
@@ -1854,547 +1145,55 @@ fn proxy_label(option: &ProxyOption) -> String {
     }
 }
 
-fn install_card(state: &UiState, game: &GameEntry) -> El {
-    let install = game.install.as_ref();
-    let mut body = col().w_full().gap(0.0);
-    let data_dir = {
-        let nested = Path::new(&game.work_dir).join(MOD_DATA_DIR);
-        if nested.is_dir() {
-            nested.to_string_lossy().to_string()
-        } else {
-            game.work_dir.clone()
-        }
-    };
-    body = body.child(
-        col()
-            .w_full()
-            .gap(4.0)
-            .child(path_row("GAME FOLDER", &game.install_dir))
-            .child(path_row("MOD FILES", &game.work_dir))
-            .child(path_row("MOD DATA", &data_dir)),
-    );
-    if game.work_dir != game.install_dir {
-        body = body
-            .child(el().h(6.0))
-            .child(
-                text("The mod's files sit beside the executable, not in the game root.")
-                    .font(SMALL_11)
-                    .color(dim())
-                    .wrap()
-                    .w_full(),
-            );
-    }
-
-    let info_body = if let Some(install) = install {
-        let mut inside = col().w_full().gap(4.0);
-        inside = inside.child(
-            row()
-                .w_full()
-                .justify_between()
-                .gap(8.0)
-                .items_center()
-                .child(text(&install.dll_name).font(BODY.mono()).color(ink()))
-                .child(text(relative_time(install.installed_at)).font(MICRO).color(dim())),
-        );
-        let mut meta = row().w_full().gap(12.0).items_center();
-        meta = meta.child(
-            text(install.version.clone().unwrap_or_else(|| "version unknown".to_string()))
-                .font(MICRO.mono())
-                .color(dim()),
-        );
-        if let Some(backup) = &install.bink_backup {
-            meta = meta.child(
-                text(format!("backup {backup}"))
-                    .font(MICRO.mono())
-                    .color(dim()),
-            );
-        }
-        inside = inside.child(meta);
-        if let Some(previous) = &install.previous {
-            inside = inside
-                .child(hairline(line().alpha(0.7)).w_full())
-                .child(
-                    text(format!(
-                        "previous build kept: {}",
-                        previous.version.clone().unwrap_or_else(|| "unknown version".to_string())
-                    ))
-                    .font(MICRO)
-                    .color(dim())
-                    .wrap()
-                    .w_full()
-                    .help(previous.path.clone()),
-                );
-        }
-        inside
-    } else {
-        col().w_full().child(
-            text("Not installed. The proxy DLL goes beside the game executable shown above.")
-                .font(SMALL)
-                .color(dim())
-                .wrap()
-                .w_full(),
-        )
-    };
-    body = body.child(el().h(12.0)).child(
-        el().w_full()
-            .px(10.0)
-            .py(8.0)
-            .radius(5.0)
-            .border(1.0, line())
-            .fill(bg().alpha(0.6))
-            .child(info_body),
-    );
-
-    if let (Some(install), Some(release)) = (install, &state.release) {
-        if install
-            .version
-            .as_deref()
-            .is_some_and(|version| version != release.tag)
-        {
-            body = body.child(el().h(8.0)).child(widgets::callout(
-                Tone::Warn,
-                text(format!(
-                    "Update available: {} is installed, {} is the current release.",
-                    install.version.clone().unwrap_or_default(),
-                    release.tag
-                ))
-                .font(SMALL)
-                .color(muted())
-                .wrap()
-                .w_full(),
-            ));
-        }
-    }
-
-    let selected = state
-        .proxy_options
-        .iter()
-        .find(|option| option.name == state.dll_name);
-    let selected_bink_name = selected.and_then(|option| {
-        (option.state == "bink").then(|| option.name.clone())
-    });
-    let no_options =
-        !state.proxy_loading && state.proxy_error.is_none() && state.proxy_options.is_empty();
-    let mut proxy_block = col().w_full().gap(0.0).child(field_label("Proxy DLL"));
-    if let Some(error) = &state.proxy_error {
-        proxy_block = proxy_block.child(el().h(6.0)).child(widgets::callout(
-                Tone::Danger,
-                text(format!("Could not read the available proxy names: {error}"))
-                    .font(SMALL)
-                    .color(muted())
-                    .wrap()
-                    .w_full(),
-            ));
-    } else if no_options {
-        proxy_block = proxy_block.child(el().h(6.0)).child(widgets::callout(
-                Tone::Danger,
-                text("Every supported proxy name is already used in this folder.")
-                    .font(SMALL)
-                    .color(muted())
-                    .wrap()
-                    .w_full(),
-            ));
-    } else {
-        let label = selected
-            .map(proxy_label)
-            .unwrap_or_else(|| state.dll_name.clone());
-        let display = if label.is_empty() {
-            if state.proxy_loading {
-                "Reading proxy names...".to_string()
-            } else {
-                "No proxy selected".to_string()
-            }
-        } else {
-            label
-        };
-        let disabled = state.proxy_loading || state.install_busy.is_some();
-        let mut trigger = el()
-            .key("proxy-trigger")
-            .role("button")
-            .label(format!("Proxy DLL: {display}"))
-            .focusable(!disabled)
-            .press_on_return()
-            .w_full()
-            .h(32.0)
-            .px(8.0)
-            .gap(8.0)
-            .items_center()
-            .radius(5.0)
-            .fill(elevated())
-            .border(1.0, line())
-            .on_press(|s: &mut UiState, _tx: &mut Tx| s.proxy_menu_open = !s.proxy_menu_open)
-            .child(
-                text(display)
-                    .font(BODY)
-                    .color(ink())
-                    .grow(1.0)
-                    .shrink()
-                    .truncate(),
-            )
-            .child(icons::glyph(icons::CHEVRONDOWN, 13.0, dim()));
-        if disabled {
-            trigger = trigger.disabled(true).opacity(0.45);
-        }
-        proxy_block = proxy_block.child(el().h(6.0)).child(trigger);
-
-        if let Some(bink) = selected_bink_name {
-            let hooked = format!(
-                "{}Hooked.dll",
-                bink.trim_end_matches(".dll").trim_end_matches(".DLL")
-            );
-            proxy_block = proxy_block.child(el().h(6.0)).child(
-                text(format!(
-                    "The game's own {bink} is moved to {hooked} and the mod loads it back, so video keeps working. Undo puts it back."
-                ))
-                .font(SMALL_11)
-                .color(dim())
-                .wrap()
-                .w_full(),
-            );
-        } else if !state.proxy_loading {
-            proxy_block = proxy_block.child(el().h(6.0)).child(
-                text("Names the game already ships are not offered.")
-                    .font(SMALL_11)
-                    .color(dim())
-                    .wrap()
-                    .w_full(),
-            );
-        }
-    }
-    body = body.child(el().h(12.0)).child(proxy_block);
-
-    body = body
-        .child(el().h(12.0))
-        .child(hairline(line()).w_full())
-        .child(el().w_full().pt(10.0).child(
-            text("Only one copy of the mod goes into a folder, and it must not replace a DLL the game ships itself. The proxy name above is how you avoid that.")
-            .font(SMALL_11)
-            .color(dim())
-            .wrap()
-            .w_full(),
-        ));
-    if let Some(error) = &state.install_error {
-        body = body.child(el().h(8.0)).child(widgets::callout(
-            Tone::Danger,
-            text(error.clone()).font(SMALL).color(muted()).wrap().w_full(),
-        ));
-    }
-
-    let install_disabled = !state.proxy_available() || state.install_busy.is_some() || state.scanning;
-    let gpu_rtx = state.scan.as_ref().is_some_and(|scan| scan.gpu.max_multiplier > 0);
-    let needs_scene_runtime = gpu_rtx
-        && !game.compat.has_frame_gen
-        && !game.compat.has_streamline
-        && !game.compat.has_streamline_folder
-        && matches!(game.compat.state.as_str(), "scene-feed" | "scene-candidate");
-    if needs_scene_runtime {
-        let enabled = state.install_streamline;
-        let check = el()
-            .key("install-streamline-mark")
-            .size(15.0, 15.0)
-            .center()
-            .radius(3.0)
-            .border(1.0, if enabled { accent() } else { line_strong() })
-            .fill(if enabled { accent() } else { rune::Color::TRANSPARENT })
-            .child(if enabled { icons::glyph(icons::CHECK, 10.0, accent_ink()) } else { el() });
-        body = body.child(el().h(10.0)).child(
-            row()
-                .key("install-streamline-toggle")
-                .role("checkbox")
-                .label("Include Streamline runtime for games without DLSS")
-                .checked(enabled)
-                .focusable(true)
-                .press_on_return()
-                .w_full()
-                .items_start()
-                .gap(8.0)
-                .on_press(|s: &mut UiState, _tx: &mut Tx| {
-                    s.install_streamline = !s.install_streamline;
-                })
-                .child(el().pt(1.0).child(check))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(2.0)
-                        .child(text("Include Streamline runtime").font(BODY_12).color(ink()))
-                        .child(
-                            text("Copies RTXMFG-Streamline from the mod download into the mod folder. Needed for the DLSS scene feed on RTX cards; AMD and Intel cards use XeMFG instead. Changes apply at the next game start.")
-                                .font(SMALL_11)
-                                .color(dim())
-                                .wrap()
-                                .w_full(),
-                        ),
-                ),
-        );
-    } else if game.compat.has_streamline_folder {
-        body = body.child(el().h(8.0)).child(
-            row().gap(6.0).items_center()
-                .child(icons::glyph(icons::CHECK, 12.0, accent()))
-                .child(text(if install.is_some_and(|info| info.streamline) { "Streamline runtime managed by the app" } else { "Streamline runtime present" }).font(SMALL_11).color(muted())),
-        );
-    }
-    let mut buttons = row().w_full().gap(8.0).items_center().child(
-        widgets::button_with_icon(
-            "install-card-install",
-            if install.is_none() { "Install" } else { "Update" },
-            ButtonKind::Secondary,
-            true,
-            install_disabled,
-            Some(icons::glyph(icons::DOWNLOAD, 12.0, ink())),
-        )
-        .on_press(|s: &mut UiState, _tx: &mut Tx| s.request_install()),
-    );
-    if install.is_some() {
-        buttons = buttons.child(
-            widgets::button_with_icon(
-                "install-card-undo",
-                "Undo install",
-                ButtonKind::Danger,
-                true,
-                state.install_busy.is_some() || state.scanning,
-                Some(icons::glyph(icons::UNDO2, 12.0, danger())),
-            )
-            .on_press(|s: &mut UiState, _tx: &mut Tx| s.request_undo()),
-        );
-    }
-    body = body.child(el().h(12.0)).child(buttons);
-
-    let aside = text(match install {
-        Some(install) => install.version.clone().unwrap_or_else(|| "version unknown".to_string()),
-        None => "not installed".to_string(),
+pub(super) fn proxy_menu(state: &UiState) -> Picker {
+    let menu=PopupMenu::picker(state.proxy_options.iter().map(|p|(p.name.clone(),proxy_label(p))),&state.dll_name);
+    Picker::new(menu,"proxy-trigger",|s,pick,_| {
+        if let Some(name)=pick.filter(|name|s.proxy_options.iter().any(|p|p.name==*name)) {s.dll_name=name.into();}
     })
-    .font(MICRO.mono())
-    .color(dim());
-    widgets::section("Mod install", Some(aside), body)
 }
 
-fn proxy_menu(state: &UiState) -> El {
-    let mut menu = col()
-        .key("proxy-menu")
-        .w(300.0)
-        .padding(4.0)
-        .gap(2.0)
-        .radius(6.0)
-        .fill(elevated())
-        .border(1.0, line_strong())
-        .anchored("proxy-trigger", Side::Bottom, Align::Start, 4.0);
-    for option in &state.proxy_options {
-        let active = option.name == state.dll_name;
-        let name = option.name.clone();
-        menu = menu.child(
-            row()
-                .key(format!("proxy-option-{}", option.name))
-                .role("menuitemradio")
-                .label(proxy_label(option))
-                .focusable(true)
-                .w_full()
-                .h(28.0)
-                .px(8.0)
-                .gap(6.0)
-                .items_center()
-                .radius(4.0)
-                .fill(if active { hover() } else { rune::Color::TRANSPARENT })
-                .hover_fill(hover())
-                .on_press(move |s: &mut UiState, _tx: &mut Tx| {
-                    s.dll_name = name.clone();
-                    s.proxy_menu_open = false;
-                })
-                .child(if active {
-                    icons::glyph(icons::CHECK, 12.0, accent())
-                } else {
-                    el().size(12.0, 12.0)
-                })
-                .child(text(proxy_label(option)).font(SMALL).color(ink())),
-        );
-    }
-    menu
-}
-
-fn dialog_line(parts: Vec<(String, bool)>) -> El {
-    let mut full = String::new();
-    let mut spans = Vec::new();
-    for (piece, mono) in parts {
-        let start = full.len();
-        full.push_str(&piece);
-        if mono {
-            spans.push(Span::new(start, full.len()).mono().size(11.5).color(ink()));
+fn footer(state: &UiState, compact: bool, height:f32) -> El {
+    let gpu=state.scan.as_ref().map(|scan| &scan.gpu);
+    let name=gpu.map(|g| g.name.as_str()).filter(|s| !s.is_empty()).unwrap_or(if gpu.is_some() {"Unknown adapter"} else {"Detecting GPU"});
+    let hardware=row().key("hardware").role("button").label("Hardware and release details")
+        .focusable(true).press_on_return().items_center().gap(8.0).shrink().min_w(0.0).h_full()
+        .child(icons::glyph(icons::GPU,19.0,soft()))
+        .hover_group_pointer().child(text(name.to_string()).font(BODY_12).color(soft()).group_color(ink()).shrink().truncate())
+        .on_press(|s:&mut UiState|s.panel=Some(Panel::Hardware));
+    let mut bar=row().w_full().h(height).px(if compact {12.0} else {20.0}).items_center().gap(14.0).fill(chrome()).child(hardware);
+    let activity=super::updates::activity(state);
+    if !compact && activity.is_none() {
+        if let Some(version)=gpu.and_then(|g| g.driver.as_ref()) {
+            bar=bar.child(widgets::vline()).child(text(format!("Driver {version}")).font(BODY_12).color(muted()));
         }
     }
-    let mut line = text(full)
-        .font(BODY_12.lh(19.5))
-        .color(muted())
-        .wrap()
-        .w_full();
-    if !spans.is_empty() {
-        line = line.spans(spans);
-    }
-    line
-}
-
-fn install_dialog(state: &UiState, height: f32) -> El {
-    let mode = state.install_dialog;
-    let Some(game) = state.selected_game() else {
-        return el().key("install-dialog-missing");
-    };
-    let busy = state.install_busy.is_some();
-    let install = game.install.as_ref();
-    let title = if mode == InstallDialogMode::Undo {
-        "Undo the mod install"
-    } else {
-        "Replace the installed mod"
-    };
-    let mut content = col()
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(10.0)
-        .max_h((height - 138.0).max(80.0))
-        .scroll(ScrollSpec { stick_bottom: false });
-    if install.is_none() {
-        content = content.child(text("This game has no mod installed.").font(BODY_12.lh(19.5)).color(muted()));
-    } else {
-        let install = install.unwrap();
-        if mode == InstallDialogMode::Undo {
-            content = content.child(dialog_line(vec![
-                ("Removes ".to_string(), false),
-                (install.dll_name.clone(), true),
-                (" from ".to_string(), false),
-                (game.work_dir.clone(), true),
-                (".".to_string(), false),
-            ]));
-            if let Some(backup) = &install.bink_backup {
-                content = content.child(dialog_line(vec![
-                    ("Restores the game's own ".to_string(), false),
-                    (install.dll_name.clone(), true),
-                    (" from its backup ".to_string(), false),
-                    (backup.clone(), true),
-                    (".".to_string(), false),
-                ]));
-            }
-            if let Some(previous) = &install.previous {
-                content = content.child(dialog_line(vec![
-                    ("Restores the older mod build ".to_string(), false),
-                    (
-                        previous
-                            .version
-                            .clone()
-                            .unwrap_or_else(|| "unknown version".to_string()),
-                        true,
-                    ),
-                    (" that was kept aside.".to_string(), false),
-                ]));
-            }
-            if install.streamline {
-                content = content.child(dialog_line(vec![
-                    ("Removes the ".to_string(), false),
-                    ("RTXMFG-Streamline".to_string(), true),
-                    (" runtime that this app added.".to_string(), false),
-                ]));
-            }
-            content = content.child(dialog_line(vec![
-                ("Leaves the mod's settings files (".to_string(), false),
-                ("RTXMFG-Universal.json".to_string(), true),
-                (", ".to_string(), false),
-                ("RTX40MFG-UI.ini".to_string(), true),
-                (") and the log files in place.".to_string(), false),
-            ]));
-        } else {
-            content = content.child(dialog_line(vec![
-                ("Removes the current ".to_string(), false),
-                (install.dll_name.clone(), true),
-                (" from ".to_string(), false),
-                (game.work_dir.clone(), true),
-                (" and keeps it aside for undo.".to_string(), false),
-            ]));
-            let suffix = match state.release.as_ref().map(|release| release.tag.as_str()) {
-                Some(tag) => format!(" ({tag})."),
-                None => ".".to_string(),
-            };
-            content = content.child(dialog_line(vec![
-                ("Writes ".to_string(), false),
-                (state.dll_name.clone(), true),
-                (" in its place".to_string(), false),
-                (suffix, false),
-            ]));
-            content = content.child(dialog_line(vec![
-                ("Leaves the mod's settings files (".to_string(), false),
-                ("RTXMFG-Universal.json".to_string(), true),
-                (", ".to_string(), false),
-                ("RTX40MFG-UI.ini".to_string(), true),
-                (") and the log files in place.".to_string(), false),
-            ]));
+    bar=bar.child(el().grow(1.0));
+    if let Some(message)=activity {
+        let mut status=super::updates::indicator(message).h_full();
+        if state.auto_update_busy || state.app_check_busy {
+            status=status.role("button").focusable(true).press_on_return().on_press(|s:&mut UiState| {
+                s.panel=Some(if s.auto_update_busy {Panel::Updates} else {Panel::Application});
+            });
         }
+        bar=bar.child(status);
+    } else if !compact {
+        let outdated=state.filter_count(RailFilter::Updates);
+        let (status,color)=match &state.release {
+            _ if state.updates.package_error.is_some() => ("Package rejected".into(),warn()),
+            _ if state.release_failed => ("Release check offline".into(),warn()),
+            None => ("Check updates".into(),muted()),
+            Some(_) if outdated>0 => (format!("{outdated} outdated"),warn()),
+            Some(r) => (format!("Mod {} up to date",r.tag),success()),
+        };
+        bar=bar.child(row().key("mod-status").role("button").label(status.clone()).focusable(true).press_on_return()
+            .items_center().gap(7.0).h_full().child(icons::glyph(if color==success() { icons::CIRCLECHECK } else { icons::INFO },15.0,color))
+            .child(text(status).font(BODY_12).color(muted())).on_press(|s:&mut UiState| s.panel=Some(Panel::Updates)));
     }
-    let confirm_label = if mode == InstallDialogMode::Undo { "Undo install" } else { "Replace" };
-    let confirm_kind = if mode == InstallDialogMode::Undo { ButtonKind::Danger } else { ButtonKind::Primary };
-    let footer = row()
-        .w_full()
-        .justify_end()
-        .gap(8.0)
-        .px(14.0)
-        .py(10.0)
-        .child(
-            widgets::button("install-dialog-cancel", "Cancel", ButtonKind::Ghost, true, busy)
-                .autofocus()
-                .on_press(|s: &mut UiState, _tx: &mut Tx| s.cancel_install_dialog()),
-        )
-        .child(
-            widgets::button("install-dialog-confirm", confirm_label, confirm_kind, true, busy)
-                .on_press(|s: &mut UiState, _tx: &mut Tx| match s.install_dialog {
-                    InstallDialogMode::Replace => s.start_install(),
-                    InstallDialogMode::Undo => s.start_undo(),
-                    InstallDialogMode::None => {}
-                }),
-        );
-    let focus_back = if mode == InstallDialogMode::Undo { "game-undo" } else { "game-install" };
-    let panel = col()
-        .key("install-dialog")
-        .w(470.0)
-        .radius(6.0)
-        .fill(elevated())
-        .border(1.0, line_strong())
-        .modal_tx(true, |s: &mut UiState, _: &mut Tx| s.cancel_install_dialog())
-        .on_escape(|s: &mut UiState, _: &mut Tx| s.cancel_install_dialog())
-        .focus_return(focus_back)
-        .child(
-            row()
-                .w_full()
-                .h(40.0)
-                .px(14.0)
-                .items_center()
-                .justify_between()
-                .child(
-                    text(title)
-                        .font(rune::tok::TextStyle::new(13.0, 600.0).tracking(-0.13))
-                        .color(ink()),
-                )
-                .child(
-                    el().key("install-dialog-close")
-                        .role("button")
-                        .label("Close")
-                        .focusable(!busy)
-                        .size(24.0, 24.0)
-                        .center()
-                        .radius(4.0)
-                        .hover_fill(hover())
-                        .disabled(busy)
-                        .on_press(|s: &mut UiState, _tx: &mut Tx| s.cancel_install_dialog())
-                        .child(icons::glyph(icons::X, 13.0, dim())),
-                ),
-        )
-        .child(hairline(line()).w_full())
-        .child(content)
-        .child(hairline(line()).w_full())
-        .child(footer);
-    el().key("install-backdrop")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .center()
-        .fill(bg().alpha(0.85))
-        .child(panel)
+    bar.child(widgets::vline()).child(text(concat!("v",env!("CARGO_PKG_VERSION"))).key("build").font(BODY_12).color(muted())
+        .role("button").label("Application updates").focusable(true).press_on_return().on_press(|s:&mut UiState| s.panel=Some(Panel::Application)))
 }
 
-fn footer(state: &UiState, compact: bool) -> El {
+fn hardware_details(state: &UiState,width:f32,height:f32) -> El {
     let scan = state.scan.as_ref();
     let gpu = scan.map(|scan| &scan.gpu);
     let cached = state
@@ -2415,67 +1214,20 @@ fn footer(state: &UiState, compact: bool) -> El {
         .as_ref()
         .map(|release| release.page_url.clone())
         .unwrap_or_else(|| "https://github.com/dashdogy/MFG-Unlocker/releases".to_string());
-    let mut left = row().gap(8.0).items_center().child(icons::glyph(icons::CPU, 11.0, dim()));
-    let gpu_text = text(gpu.map(|gpu| gpu.name.clone()).unwrap_or_else(|| "Detecting GPU".to_string()))
-        .font(SMALL_11)
-        .color(muted())
-        .truncate();
-    if compact {
-        left = left.grow(1.0).shrink().child(gpu_text.grow(1.0).shrink());
-    } else {
-        left = left.child(gpu_text);
-        if let Some(family) = family {
-            left = left.child(widgets::vline()).child(text(family).font(SMALL_11).color(dim()));
-        }
-        if let Some(gpu) = gpu {
-            if gpu.max_multiplier > 1 {
-                left = left.child(widgets::vline()).child(text(format!("max {}x", gpu.max_multiplier)).font(SMALL_11.mono()).color(dim()));
-            }
-        }
-        left = left.child(widgets::vline()).child(text(format!("cached {cached}")).font(SMALL_11).color(dim()));
-    }
-
-    row()
-        .w_full()
-        .h(32.0)
-        .px(if compact { 8.0 } else { 16.0 })
-        .items_center()
-        .gap(8.0)
-        .child(left)
-        .child(if compact { el().w(0.0) } else { el().grow(1.0) })
-        .child(
-            row()
-                .gap(12.0)
-                .items_center()
-                .child(
-                    text("Releases")
-                        .key("footer-releases")
-                        .font(SMALL_11)
-                        .color(dim())
-                        .link(
-                            Link::new(0.."Releases".len(), releases_url.clone())
-                                .href(releases_url)
-                                .hover(LinkPaint::new().color(ink()).underline(line_strong())),
-                        )
-                        .on_link(|_: &mut UiState, url: &str, tx: &mut Tx| {
-                            let _ = tx.open_url(url);
-                        }),
-                )
-                .child(
-                    text("Source")
-                        .key("footer-source")
-                        .font(SMALL_11)
-                        .color(dim())
-                        .link(
-                            Link::new(
-                                0.."Source".len(),
-                                "https://github.com/dashdogy/MFG-Unlocker".to_string(),
-                            )
-                            .hover(LinkPaint::new().color(ink()).underline(line_strong())),
-                        )
-                        .on_link(|_: &mut UiState, url: &str, tx: &mut Tx| {
-                            let _ = tx.open_url(url);
-                        }),
-                ),
-        )
+    let name=gpu.map_or("Detecting GPU",|g|g.name.as_str());
+    let driver=gpu.and_then(|g|g.driver.as_deref()).map_or_else(||"Driver unknown".into(),|v|format!("Driver {v}"));
+    let ceiling=gpu.filter(|g|g.max_multiplier>1).map_or_else(||"Unknown".into(),|g|format!("{}x",g.max_multiplier));
+    let latest=state.release.as_ref().map_or("Release unavailable".into(),|r|format!("Latest release: {}",r.tag));
+    let details=desk::group(state)
+        .child(desk::entry(icons::CPU,name,&driver,desk::value(family.unwrap_or("Unknown"),ink())))
+        .child(desk::separator()).child(desk::entry(icons::GAUGE,"GPU multiplier ceiling","Per-game profiles may impose a lower limit.",desk::value(ceiling,ink())))
+        .child(desk::separator()).child(desk::entry(icons::LAYERS,"Cached mod",&latest,desk::value(cached,ink())))
+        .child(desk::separator()).child(desk::entry(desk::MONITOR,"Application","Windows",desk::value(concat!("v",env!("CARGO_PKG_VERSION")),ink())));
+    let actions=row().w_full().gap(10.0).flex_wrap()
+        .child(widgets::button_with_icon("hardware-updates","Check updates",ButtonKind::Secondary,false,false,Some(icons::glyph(icons::DOWNLOAD,16.0,soft())))
+            .on_press(|s:&mut UiState|s.panel=Some(Panel::Updates)))
+        .child(desk::link("footer-releases","Releases",&releases_url))
+        .child(desk::link("footer-source","Source","https://github.com/dashdogy/MFG-Unlocker"));
+    let body=col().gap(14.0).child(text("Graphics hardware").font(BODY_MED).color(soft())).child(details).child(actions);
+    desk::Desk{title:"Hardware and releases",subtitle:"Hardware detected during the last library scan".into(),icon:icons::CPU,origin:"hardware",tabs:None,body,footer:desk::actions(None,None)}.show(state,width,height)
 }
